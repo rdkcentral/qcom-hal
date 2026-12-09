@@ -7,7 +7,8 @@
 #define _QCAHAL_H
 
 #define MAX_MLD_LINK 3
-#define MAX_MLD_COUNT 24
+#define MAX_MLD_COUNT 40
+#define MAX_SLO_VAP_IDX 24
 #define MAC_ADDR_LEN 18
 #define MAX_SSID_LEN 64
 #define MLO_INVALID_LINK_ID 255
