@@ -35,6 +35,7 @@
 
 **********************************************************************************************/
 
+#include <stdbool.h>
 #include <assert.h>
 #include <time.h>
 #include <stdarg.h>
@@ -63,19 +64,25 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <signal.h>
+#include <dirent.h>
 #include <linux/version.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#include "eloop.h"
 #include <math.h>
-
-// Adapted from ieee80211_linux.h
+#include "qca_wifi_hal.h"
+#include <libgen.h>
+#include "qcconfig_utils.h"
 /*
- * Copyright (c) 2003-2005 Sam Leffler, Errno Consulting
- * All rights reserved.
- *
- * Licensed under the BSD-3 License
+ * Headers used for opensource NL commands
  */
+#include <netlink/errno.h>
+#include <netlink/netlink.h>
+#include <netlink/genl/genl.h>
+#include <linux/nl80211.h>
+enum wireless_band_type {
+    BAND_2GHZ,
+    BAND_5GHZ
+};
 
 #ifndef _LITTLE_ENDIAN
 #define _LITTLE_ENDIAN  1234    /* LSB first: i386, vax */
@@ -91,20 +98,8 @@
 #else
 #error "Please fix asm/byteorder.h"
 #endif
-// End of adapted code from ieee80211_linux.h
-
-#include "qca_wifi_hal.h"
-#include <libgen.h>
-
-/*
- * Headers used for opensource NL commands
- */
-#include <netlink/errno.h>
-#include <netlink/netlink.h>
-#include <netlink/genl/genl.h>
-#include <linux/nl80211.h>
-
-#include <ieee80211_external.h>
+//#include <ieee80211_external.h>
+#include <cfg80211_nlwrapper_api.h>
 #include <qcatools_lib.h>
 #ifndef AP_PREFIX
 #define AP_PREFIX       "ath"
@@ -132,10 +127,16 @@
 #define MACSTR_SIZE 18
 #define OUTPUT_STRING_SIZE 16
 //#define MAX_NUM_RADIOS 3
+#define MAX_2G_INTERFACES 8
+#define MAX_5G_INTERFACES 8
+#if (MAX_NUM_RADIOS == 3)
 #define MAX_2G_INTERFACES 17
 #define MAX_5G_INTERFACES 17
 #define MAX_6G_INTERFACES 17
 #define MAX_VAP_PER_RADIO_INTERFACES 17
+#else
+#define MAX_VAP_PER_RADIO_INTERFACES 8
+#endif
 #ifdef _PLATFORM_IPQ807x
 #define VAP_RADIO_2G (int[]){0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32}
 #define VAP_RADIO_5G (int[]){1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33}
@@ -144,22 +145,30 @@
 #else
 #define VAP_RADIO_2G (int[]){0,2,4,6,8,10,12,14,24,26,28,30,32,34,36,38,48}
 #define VAP_RADIO_5G (int[]){1,3,5,7,9,11,13,15,25,27,29,31,33,35,37,39,49}
+#if (MAX_NUM_RADIOS == 3)
 #define VAP_RADIO_6G (int[]){16,17,18,19,20,21,22,23,40,41,42,43,44,45,46,47,50}
+#endif
 
 #define  ARRAY_SZ_2G    (sizeof(VAP_RADIO_2G) / sizeof(VAP_RADIO_2G[0]))
 #define  ARRAY_SZ_5G    (sizeof(VAP_RADIO_5G) / sizeof(VAP_RADIO_5G[0]))
+#if (MAX_NUM_RADIOS == 3)
 #define  ARRAY_SZ_6G    (sizeof(VAP_RADIO_6G) / sizeof(VAP_RADIO_6G[0]))
 
 #define MAX_INTERFACES (MAX_2G_INTERFACES + MAX_5G_INTERFACES + MAX_6G_INTERFACES)
+#else
+#define MAX_INTERFACES (MAX_2G_INTERFACES + MAX_5G_INTERFACES)
+#endif
 #endif
 #define GLOBAL_BUF_SIZE (32*1024)
 #define QCA_MAX_PHYMODE 45
 #define BASIC_RATE_MODE_MAX 22
 #define MAX_ACS_CHAN 12
 #define WIFI_HAL_LOG_FILE_SIZE (2*1024*1024)
+#if (MAX_NUM_RADIOS == 3)
 #define MAX_6G_VAP_IDX 23
 #define MIN_6G_ADD_VAP_IDX 40
 #define MAX_6G_ADD_VAP_IDX 47
+#endif
 #define AP_MODE "__ap"
 #define _PLATFORM_IPQ9574_AL06 "RDP476"
 
@@ -217,20 +226,22 @@ pthread_mutex_t macAclMutex = PTHREAD_MUTEX_INITIALIZER;
 #ifndef MACSTR
 #define MACSTR "%02x:%02x:%02x:%02x:%02x:%02x"
 #endif
-
+#if defined (WIFI_HAL_VERSION_3) && !defined(_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
+#define MIN_ADDITIONAL_VAP_IDX   24
+#define MAX_ADDITIONAL_VAP_IDX   50
+#else
+#define MIN_ADDITIONAL_VAP_IDX   16
+#define MAX_ADDITIONAL_VAP_IDX   33
+#endif
 
 /*
-HK BOARD   WKK BOARD	MIAMI BOARD
-2G = wifi1    wifi0	  wifi0
-5G = wifi0    wifi2	  wifi1
-6G = wifi2    wifi1	  wifi2
+HK BOARD   WKK BOARD	MIAMI BOARD     MARINA Board
+2G = wifi1    wifi0	    wifi0           wifi0
+5G = wifi0    wifi2	    wifi1           wifi2(1)
+6G = wifi2    wifi1	    wifi2           wifi1
 */
 
 /** @brief Wifi Radio's count, name and index**/
-enum wireless_band_type {
-    BAND_2GHZ,
-    BAND_5GHZ
-};
 
 int qca_GetApGroup(int apIndex)
 {
@@ -258,7 +269,7 @@ int qca_GetApGroup(int apIndex)
             return -1;
     }
 }
-
+#if 0
 #define LIST_STATION_CFG_ALLOC_SIZE 5500
 typedef struct client_results
 {
@@ -278,7 +289,6 @@ typedef struct client_results
     u_int8_t rx_mcs;
     u_int8_t chwidth;
 }client_results_t;
-
 
 int gStaCount = 0; /* global variable for client count */
 pthread_mutex_t connected_clients_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -393,7 +403,7 @@ static void get_stainfo(struct cfg80211_data *buffer)
     } while (len >= sizeof(struct ieee80211req_sta_info));
 
 }
-
+#endif
 
 typedef struct wifi_radios_index
 {
@@ -401,10 +411,14 @@ typedef struct wifi_radios_index
     char names[20];
     int index_2g;
     int index_5g;
+#if (MAX_NUM_RADIOS == 3)
     int index_6g;
+#endif
     u_int8_t radio_2g_enabled;
     u_int8_t radio_5g_enabled;
+#if (MAX_NUM_RADIOS == 3)
     u_int8_t radio_6g_enabled;
+#endif
     u_int8_t ezmesh_enabled;
 }wifi_radios_index_t;
 
@@ -479,6 +493,9 @@ typedef enum {
 #ifndef _PLATFORM_IPQ807x
 	QCA_SYSCFG_11BE_PREAMBLE_PUNCTURE,
     QCA_SYSCFG_MLOPARAMS,
+#ifdef OFW_RDKB
+    QCA_SYSCFG_KICKALL
+#endif
 #endif
 }feature_type;
 
@@ -499,6 +516,9 @@ struct param qca_syscfg_adv_configs [] = {
 #ifndef _PLATFORM_IPQ807x
     {QCA_SYSCFG_11BE_PREAMBLE_PUNCTURE, "puncture"},
     {QCA_SYSCFG_MLOPARAMS, "mlo"},
+#ifdef OFW_RDKB
+    {QCA_SYSCFG_KICKALL, "kickall"}
+#endif
 #endif
 };
 
@@ -558,6 +578,16 @@ static unsigned char ieee80211_oui[3]   = { 0x00, 0x0f, 0xac };
 static unsigned char wfa_oui[3]         = { 0x50, 0x6f, 0x9a };
 
 #define WLAN_HTCAP_C_CHWIDTH40             0x0002
+#define WLAN_HT_CAPS   45
+#define WLAN_HT_OPS    61
+#define WLAN_VHT_CAPS  191
+#define WLAN_VHT_OPS   192
+#define WLAN_HE_CAPS   35
+#define WLAN_HE_OPS    36
+#define WLAN_EHT_CAPS  108
+#define WLAN_EHT_OPS   106
+#define WLAN_EXTN_ELEM 255
+
 struct trigger_results {
     int done;
     int aborted;
@@ -578,7 +608,7 @@ typedef struct _neigh_res {
     char nei_bssid[18];
     int nei_signal;
     int nei_freq;
-    int nei_phymode;
+    char nei_phymode[128];
     char nei_security_enabled[18];
     char nei_encrpytion[128];
     bool nei_encrpytion_enabled;
@@ -586,6 +616,7 @@ typedef struct _neigh_res {
     int nei_beacon;
     int nei_dtim;
     char nei_transfer_rates[128];
+    char nei_bandwidth[128];
 }neighbor_scan_result;
 
 typedef struct _scan_results {
@@ -640,7 +671,8 @@ typedef  enum
     COSA_DML_WIFI_SECURITY_WPA_WPA2_Enterprise             = 0x00000100,
     COSA_DML_WIFI_SECURITY_WPA3_Personal                   = 0x00000200,
     COSA_DML_WIFI_SECURITY_WPA3_Personal_Transition        = 0x00000400,
-    COSA_DML_WIFI_SECURITY_WPA3_Enterprise                 = 0x00000800
+    COSA_DML_WIFI_SECURITY_WPA3_Enterprise                 = 0x00000800,
+    COSA_DML_WIFI_SECURITY_WPA3_PCM                        = 0x00002000,
 } COSA_DML_WIFI_SECURITY;
 
 typedef enum
@@ -676,7 +708,9 @@ typedef enum
 {
     RDK_2G_RADIO = 0,
     RDK_5G_RADIO = 1,
+#if (MAX_NUM_RADIOS == 3)
     RDK_6G_RADIO = 2,
+#endif
 }RDK_RADIO_INDEX;
 
 #ifdef _PLATFORM_IPQ53xx //miami
@@ -693,12 +727,14 @@ typedef enum
     QCA_5G_RADIO = 0,
     QCA_6G_RADIO = 2,
 }QCA_RADIO_INDEX;
-#else //wkk
+#else //wkk & marina
 typedef enum
 {
     QCA_2G_RADIO = 0,
     QCA_5G_RADIO = 2,
+#if (MAX_NUM_RADIOS == 3)
     QCA_6G_RADIO = 1,
+#endif
 }QCA_RADIO_INDEX;
 #endif
 
@@ -999,6 +1035,7 @@ wifi_enum_to_str_map_t security_mode_table[] = {
         {wifi_security_mode_wpa3_personal,                      "WPA3-Personal"},
         {wifi_security_mode_wpa3_transition,            "WPA3-Personal-Transition"},
         {wifi_security_mode_wpa3_enterprise,                    "WPA3-Enterprise"},
+        {wifi_security_mode_wpa3_compatibility ,                           "WPA3-PCM"},
         {0xff,                                                  NULL}
 };
 
@@ -1014,6 +1051,8 @@ wifi_enum_to_str_map_t encryption_table[] = {
         {wifi_encryption_tkip,          "TKIPEncryption"},
         {wifi_encryption_aes,           "AESEncryption"},
         {wifi_encryption_aes_tkip,      "TKIPandAESEncryption"},
+        {wifi_encryption_aes_gcmp,      "AESandGCMPEncryption"},
+        {wifi_encryption_aes_gcmp256,   "AESandGCMP256Encryption"},
         {0xff,                          NULL}
 };
 
@@ -1299,13 +1338,17 @@ char regETSI[][3] = {"AD", "AE", "AF", "AI", "AL", "AN", "AO", "AT", "AW", "AX",
               "TN", "TO", "TR", "TZ", "UA", "UZ", "VA", "VC", "VG", "VN", "WF",
               "WS", "YE", "YT", "ZA", "ZM", "ZW" };
 
+#define MAX_WIFI_CLIENT_CALLBACK_COUNT 2
+
 typedef struct _qca_sta_events {
     wifi_apAuthEvent_callback auth_cb;
     wifi_apAssociatedDevice_callback associated_cb;
     wifi_apAuthenticatedEvent_callback authenticated_cb;
     wifi_apDeAuthEvent_callback deauth_cb;
-    wifi_apDisassociatedDevice_callback disassociated_cb;
-    wifi_newApAssociatedDevice_callback newapassociated_cb;
+    wifi_apDisassociatedDevice_callback disassociated_cb[MAX_WIFI_CLIENT_CALLBACK_COUNT];
+    int disassoc_cb_cnt;
+    wifi_newApAssociatedDevice_callback newapassociated_cb[MAX_WIFI_CLIENT_CALLBACK_COUNT];
+    int assoc_cb_cnt;
 } qca_wifi_driver_sta_events_t;
 
 typedef struct _qca_driver_events {
@@ -1357,7 +1400,9 @@ int RADIO_VAPS_6G [] = {40,41,42,43,44,45,46,47,50};
 #else
 int RADIO_VAPS_2G [] = {0,2,4,6,8,10,12,14,24,26,28,30,32,34,36,38,48};
 int RADIO_VAPS_5G [] = {1,3,5,7,9,11,13,15,25,27,29,31,33,35,37,39,49};
+#if (MAX_NUM_RADIOS == 3)
 int RADIO_VAPS_6G [] = {16,17,18,19,20,21,22,23,40,41,42,43,44,45,46,47,50};
+#endif
 #endif
 
 #define HASH_TABLE 100
@@ -1427,7 +1472,9 @@ int qca_wifiGetRadioBandFromVAP (uint32_t vap_idx, INT *output_int)
 	for (i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
 		qca_vap_insert(RADIO_VAPS_2G[i], wifi_radios.index_2g);
 		qca_vap_insert(RADIO_VAPS_5G[i], wifi_radios.index_5g);
+#if (MAX_NUM_RADIOS == 3)
 		qca_vap_insert(RADIO_VAPS_6G[i], wifi_radios.index_6g);
+#endif
 	}
 
 	*output_int = qca_vap_search(vap_idx);
@@ -1575,8 +1622,8 @@ int qca_deleteAtfSta(int apIndex)
     }
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
     if((strlen(buf) != 0) && (count != 0))
     {
@@ -1584,8 +1631,8 @@ int qca_deleteAtfSta(int apIndex)
         {
             memset(cmd, 0, sizeof(cmd));
             memset(buf, 0, sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             sscanf(buf, "%02x:%02x:%02x:%02x:%02x:%02x",&mac[0],&mac[1],&mac[2],&mac[3],&mac[4],&mac[5]);
             snprintf(format_mac,sizeof(format_mac), "%02x%02x%02x%02x%02x%02x", mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
 
@@ -1659,8 +1706,8 @@ int qca_addAtfSta(INT apIndex, CHAR *ssid_string)
     }
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd,sizeof(cmd),"syscfg get wireless.atf.%d.airtime", group);
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd,sizeof(cmd),"wireless.atf.%d.airtime", group);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     if (ret != 0)
     {
         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
@@ -1674,8 +1721,8 @@ int qca_addAtfSta(INT apIndex, CHAR *ssid_string)
 
     AirTimePercent = (unsigned int)strtoul(buf, NULL, 10);
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.enable");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if(enable)
     {
@@ -1700,8 +1747,8 @@ int qca_addAtfSta(INT apIndex, CHAR *ssid_string)
         }
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+     qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
     if((strlen(buf) != 0) && (count != 0))
     {
@@ -1709,16 +1756,16 @@ int qca_addAtfSta(INT apIndex, CHAR *ssid_string)
         {
             memset(cmd, 0, sizeof(cmd));
             memset(buf, 0, sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             sscanf(buf, "%02x:%02x:%02x:%02x:%02x:%02x",&mac[0],&mac[1],&mac[2],&mac[3],&mac[4],&mac[5]);
             snprintf(format_mac,sizeof(format_mac), "%02x%02x%02x%02x%02x%02x", mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
 
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.airtime",group,j);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,j);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             StaAirTimePercent = (unsigned int)strtoul(buf, NULL, 10);
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.enable");
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             enable = atoi(buf);
             if(enable)
             {
@@ -1759,7 +1806,7 @@ int qca_addAtfSta(INT apIndex, CHAR *ssid_string)
     }
     return RETURN_OK;
 }
-
+#if 0
 int wifi_getAPConnectedClientsList(int apIndex, int* count, client_results_t **listing)
 {
     int list_alloc_size;
@@ -1780,7 +1827,7 @@ int wifi_getAPConnectedClientsList(int apIndex, int* count, client_results_t **l
     ret = qca_GetCfg80211InterfaceName(apIndex, ifname);
 	if(ret == RETURN_ERR)
 	{
-	//	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+		wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
 		return RETURN_ERR;
 	}
 
@@ -1876,7 +1923,7 @@ cleanup:
     *count = 0;
     return RETURN_ERR;
 }
-
+#endif
 INT qca_Is11beEnabled(int radioIndex) {
     return g_11be_mode[radioIndex];
 }
@@ -1915,9 +1962,11 @@ int findradio(int c) {
                 } else if (c == VAP_RADIO_5G[i]){
                         ans = wifi_radios.index_5g;
                         break;
+#if (MAX_NUM_RADIOS == 3)
                 } else if (c == VAP_RADIO_6G[i]){
                         ans = wifi_radios.index_6g;
                         break;
+#endif
                 }
         }
                return ans;
@@ -1931,8 +1980,10 @@ void get_formatted_time(char *time)
 
     gettimeofday(&tv_now, NULL);
     tm_info = localtime(&tv_now.tv_sec);
-    strftime(tmp, 128, "%y%m%d-%T", tm_info);
-    snprintf(time, 128, "%s.%06d", tmp, (int)tv_now.tv_usec);
+    if (tm_info != NULL) {
+        strftime(tmp, 128, "%y%m%d-%T", tm_info);
+        snprintf(time, 128, "%s.%06d", tmp, (int)tv_now.tv_usec);
+    }
 }
 
 void qca_intToStr(int num, char *str)
@@ -2026,8 +2077,8 @@ u_int8_t qca_syscfg_get_radio_enabled (int radioIndex)
     char cmd[MAX_CMD_SIZE] = {0};
     int ret = -1;
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable",radioIndex);
-    ret =  _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable",radioIndex);
+    ret =  qcconfig_get_param(cmd, buf, sizeof(buf));
     if((ret != 0) || (strlen(buf) == 0)) {
             wifi_hal_dbg_print(WIFI_HAL_DBG,"WiFi radios are not detected %s:%d \n",__func__, __LINE__);
             return RETURN_ERR;
@@ -2055,7 +2106,9 @@ int qca_getRadiosIndex()
 
     wifi_radios.radio_2g_enabled = 0;
     wifi_radios.radio_5g_enabled = 0;
+#if (MAX_NUM_RADIOS == 3)
     wifi_radios.radio_6g_enabled = 0;
+#endif
 
     // To get number of radios present in target device
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Entered into the function %s:%d \n",__func__, __LINE__);
@@ -2096,15 +2149,17 @@ int qca_getRadiosIndex()
 			    wifi_radios.index_5g = index;
                             wifi_radios.radio_5g_enabled = qca_syscfg_get_radio_enabled(wifi_radios.index_5g);
 		    }
+#if (MAX_NUM_RADIOS == 3)
 		    else if (frequency == 6) {
 			    wifi_radios.index_6g = index;
                             wifi_radios.radio_6g_enabled = qca_syscfg_get_radio_enabled(wifi_radios.index_6g);
 		    }
+#endif
 	    }
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg get ezmesh.config.Enable");
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "ezmesh.config.Enable");
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     wifi_radios.ezmesh_enabled = atoi(buf);
 
     return RETURN_OK;
@@ -2120,9 +2175,17 @@ int qca_getDefaultApIndex(int radioIndex)
     {
         return PRI_5G;
     }
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == wifi_radios.index_6g)
     {
         return PRI_6G;
+    }
+#endif
+    else
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid radio : %d",
+            __func__, __LINE__, radioIndex);
+        return RETURN_ERR;
     }
 }
 
@@ -2197,6 +2260,8 @@ uint16_t qca_mapbsstype_status (const uint16_t apIndex) {
 	uint16_t MapBSSType = 0;
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
+	char value[MAX_BUF_SIZE] = {0};
+	int ret = -1;
 
 	if (!isValidAPIndex(apIndex)) {
 		wifi_hal_dbg_print(WIFI_HAL_DBG,"Vap is not enabled %s:%d apIndex:%d\n",__func__, __LINE__,apIndex);
@@ -2204,17 +2269,18 @@ uint16_t qca_mapbsstype_status (const uint16_t apIndex) {
 	}
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d apIndex:%d\n",__func__, __LINE__,apIndex);
 
-	snprintf(cmd, sizeof(cmd), "syscfg get wireless.ath%d.MapBSSType",apIndex);
-	_syscmd(cmd, buf, sizeof(buf));
-	buf[strcspn(buf, "\n")] = '\0';
+	snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType",apIndex);
+	ret = qcconfig_get_param(cmd, buf, sizeof(buf));
+        buf[strcspn(buf, "\n")] = '\0';
 
 	if (buf[0] == '\0' || buf[0] == ' ' || buf[0] == '\n') {
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
 
 		//set as FH at default.
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.ath%d.MapBSSType %d",apIndex,MAP_BSS_TYPE_FRONTHAUL);
-		_syscmd(cmd, buf, sizeof(buf));
+		snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType",apIndex);
+		snprintf(value, sizeof(value), "%d", MAP_BSS_TYPE_FRONTHAUL);
+		qcconfig_set_param(cmd, value);
 		wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d MapBSSType:%d\n",__func__, __LINE__,MAP_BSS_TYPE_FRONTHAUL);
 		return RETURN_OK;
 	}
@@ -2275,10 +2341,11 @@ int qca_hostapdRaw_Rem_Add(int apIndex)
     int be_enabled = 0,activeLink = 0, mld_index = 0, i;
     char ctrl_interface[MAX_BUF_SIZE] = {0};
     int max_rate = 0;
+    int radio_tmp =0;
 
     wifi_getApRadioIndex(apIndex, &radio);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable",radio);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable",radio);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if((strlen(buf) != 0) && (enable !=0))
     {
@@ -2302,7 +2369,8 @@ int qca_hostapdRaw_Rem_Add(int apIndex)
             {
                 if(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i] != -1)
                 {
-                    snprintf(cmd,sizeof(cmd),"wpa_cli -g /var/run/hostapd/global raw REMOVE %s:%d", mld_interface_name,qca_GetHwLinkId(i));
+                    wifi_getApRadioIndex(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i], &radio_tmp);
+                    snprintf(cmd,sizeof(cmd),"wpa_cli -g /var/run/hostapd/global raw REMOVE %s:%d", mld_interface_name,qca_GetHwLinkId(radio_tmp));
                     ret = _syscmd(cmd, buf, sizeof(buf));
                     if (ret != 0)
                     {
@@ -2312,11 +2380,34 @@ int qca_hostapdRaw_Rem_Add(int apIndex)
                 }
             }
 
+            // Check if all the partner radios are enabled
+            for (i = 0 ; i < MAX_MLD_LINK ; i++) {
+                if (g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i] != -1) {
+                    if (wifi_getApRadioIndex(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i],
+                        &radio_tmp) != RETURN_OK) {
+                        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d wifi_getApRadioIndex Failed"
+                            " for ap index %d", __func__, __LINE__,
+                            g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i]);
+                        return RETURN_ERR;
+                    }
+                    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable", radio_tmp);
+                    qcconfig_get_param(cmd, buf, sizeof(buf));
+                    enable = atoi(buf);
+                    if ((strlen(buf) == 0) || (enable ==0)) {
+                        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Partner Radio wifi%d is not"
+                            " enabled", __func__, __LINE__, radio_tmp);
+                        return RETURN_ERR;
+                    }
+                }
+            }
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d All Partner radios are Enabled", __func__,
+                __LINE__);
             for(i = 0 ; i < MAX_MLD_LINK ; i++)
             {
                 if(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i] != -1)
                 {
-                    snprintf(path, sizeof(path), "/sys/class/net/%s/link%d", mld_interface_name, qca_GetHwLinkId(i));
+                    wifi_getApRadioIndex(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i], &radio_tmp);
+                    snprintf(path, sizeof(path), "/sys/class/net/%s/link%d", mld_interface_name, qca_GetHwLinkId(radio_tmp));
                     if (access(path, F_OK) != 0) {
                         wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d link %d is not yet created for %s\n",
                             __func__, __LINE__, qca_GetHwLinkId(i), mld_interface_name);
@@ -2340,10 +2431,12 @@ int qca_hostapdRaw_Rem_Add(int apIndex)
                         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
                         return RETURN_ERR;
                     }
+#if (MAX_NUM_RADIOS == 3)
                     if (i == wifi_radios.index_6g)
                     {
                         qca_Reload6GVaps(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i]);
                     }
+#endif
                 }
             }
         }
@@ -2383,10 +2476,12 @@ int qca_hostapdRaw_Rem_Add(int apIndex)
                 wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
                 return RETURN_ERR;
             }
+#if (MAX_NUM_RADIOS == 3)
             if (radio == wifi_radios.index_6g)
             {
                 qca_Reload6GVaps(apIndex);
             }
+#endif
         }
         snprintf(buf, sizeof(buf), "wifi%d", radio);
         ret = qca_set_interface_up(buf);
@@ -2466,6 +2561,7 @@ int ieee80211_frequency_to_channel(int freq)
 
 int qca_nl_cfg80211_init()
 {
+#if 0
     int ret;
 
     qca_nl_drv_ctx.g_cfg80211_ctx =  (wifi_cfg80211_context *)malloc(sizeof(wifi_cfg80211_context));
@@ -2489,24 +2585,24 @@ int qca_nl_cfg80211_init()
     }
 
     wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d inside NL init success \n", __func__,  __LINE__);
-
+#endif
     return 0;
 }
 
-static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sysIndex)
+static int qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sysIndex)
 {
-        struct iw_event event;
-        const u_int8_t *dataEnd = data + dataLen;
-        char ifname[IFNAMSIZ + 1];
-        char log_buf[1024] = {0};
-        char mac[MAX_BUF_SIZE] = {0};
-        int reason;
-	u_int8_t channel_no = 0;
-	u_int8_t apIndex = 0;
-        char buf[MAX_BUF_SIZE] = {0};
-        char cmd[MAX_CMD_SIZE] = {0};
-	int radioIndex = -1;
-	int ret;
+#if 0
+    struct iw_event event;
+    const u_int8_t *dataEnd = data + dataLen;
+    char ifname[IFNAMSIZ + 1];
+    char log_buf[1024] = {0};
+    char mac[MAX_BUF_SIZE] = {0};
+    int radioIndex = -1, ret, reason = 0;
+    u_int8_t channel_no = 0, apIndex = 0;
+    u_int16_t freq = 0;
+    char buf[MAX_BUF_SIZE] = {0};
+    char cmd[MAX_CMD_SIZE] = {0};
+    int cb_itr;
 
     while (data + IW_EV_LCP_LEN <= dataEnd) {
         memcpy(&event, data, IW_EV_LCP_LEN);  // copy in to ensure alignment
@@ -2516,7 +2612,7 @@ static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sys
             break;
         }
 
-        if((if_indextoname (sysIndex, (char*)ifname) != NULL)) {
+    if ((if_indextoname (sysIndex, (char*)ifname))) {
             switch (event.cmd) {
                 case IWEVCUSTOM:
                     {
@@ -2535,7 +2631,7 @@ static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sys
                                                     snprintf(log_buf, sizeof(log_buf), "IEEE80211_EV_AUTH_IND_AP MAC address : %s\n",mac);
                                                     write_to_file(event_log, log_buf);
                                                     if(authenticated_cb != NULL) {
-                                                            int apIndex = -1;
+                                                           apIndex = -1;
                                                             wifi_getIndexFromName(ifname, &apIndex);
                                                             (*authenticated_cb)(apIndex, mac);
                                                     }
@@ -2552,7 +2648,7 @@ static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sys
                                                     write_to_file(event_log, log_buf);
                                                     if(deauth_cb != NULL)
                                                     {
-                                                            int apIndex = -1;
+                                                            apIndex = -1;
                                                             wifi_getIndexFromName(ifname, &apIndex);
                                                             (*deauth_cb)(apIndex, mac,reason);
                                                     }
@@ -2575,34 +2671,71 @@ static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sys
                                 case IEEE80211_EV_RADAR_DETECTED:
                                     if (event.u.data.length == sizeof(u_int16_t) &&
                                             data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
-#if 0
-                                        wlanif_radarEvent_t radar;
-                                        u_int16_t freq;
-
                                         memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
-                                        radar.freq = freq;
-                                        radar.sysIndex = sysIndex;
-#endif
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d RADAR detected for freq %d ", __func__, __LINE__, freq);
                                     }
                                     break;
-
+                                case IEEE80211_EV_CAC_STARTED:
+                                    if (event.u.data.length == sizeof(u_int16_t) &&
+                                            data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
+                                        memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d RADAR CAC started for freq %d ", __func__, __LINE__, freq);
+                                    }
+                                    break;
+                                case IEEE80211_EV_CAC_COMPLETED:
+                                    if (event.u.data.length == sizeof(u_int16_t) &&
+                                            data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
+                                        memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d RADAR CAC completed for freq %d ", __func__, __LINE__, freq);
+                                    }
+                                    break;
+                                case IEEE80211_EV_NOL_STARTED:
+                                    if (event.u.data.length == sizeof(u_int16_t) &&
+                                            data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
+                                        memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d RADAR freq %d added to Non-Occupancy List(NOL)", __func__, __LINE__, freq);
+                                    }
+                                    break;
+                                case IEEE80211_EV_NOL_FINISHED:
+                                    if (event.u.data.length == sizeof(u_int16_t) &&
+                                            data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
+                                        memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d RADAR freq %d removed from Non-Occupancy List(NOL)", __func__, __LINE__, freq);
+                                    }
+                                    break;
+                                case IEEE80211_EV_PRECAC_STARTED:
+                                    if (event.u.data.length == sizeof(u_int16_t) &&
+                                            data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
+                                        memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d RADAR AgileDFS CAC started for freq %d", __func__, __LINE__, freq);
+                                    }
+                                    break;
+                                case IEEE80211_EV_PRECAC_COMPLETED:
+                                    if (event.u.data.length == sizeof(u_int16_t) &&
+                                            data + IW_EV_POINT_LEN + event.u.data.length <= dataEnd) {
+                                        memcpy(&freq, data + IW_EV_POINT_LEN, event.u.data.length);
+                                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d RADAR AgileDFS CAC completed for freq %d", __func__, __LINE__, freq);
+                                    }
+                                    break;
                                 case IEEE80211_EV_ASSOC_IND_AP:
                                     {
                                             struct ev_msg *msg_assoc;
                                             wifi_associated_dev_t assoc_dev;
                                             msg_assoc = (struct ev_msg *)(data + IW_EV_POINT_LEN);
                                             memset(&assoc_dev, 0, sizeof(wifi_associated_dev_t));
-                                            wifi_newApAssociatedDevice_callback assoc_cb = qca_nl_drv_ctx.qca_driver_events.sta_ev.newapassociated_cb;
+                                            wifi_newApAssociatedDevice_callback assoc_cb;
                                             memcpy(assoc_dev.cli_MACAddress, msg_assoc->addr,sizeof(msg_assoc->addr));
-					    assoc_dev.cli_Active = TRUE;
+                                            assoc_dev.cli_Active = TRUE;
                                             strlcat(mac, macaddr_to_str(msg_assoc->addr), 18);
                                             snprintf(log_buf, sizeof(log_buf), "IEEE80211_EV_ASSOC_IND_AP MAC address : %s\n",mac);
                                             write_to_file(event_log, log_buf);
-                                            if(assoc_cb != NULL)
-                                            {
-                                                    int apIndex = -1;
-                                                    wifi_getIndexFromName(ifname, &apIndex);
-                                                    (*assoc_cb)(apIndex,&assoc_dev);
+                                            apIndex = -1;
+                                            wifi_getIndexFromName(ifname, &apIndex);
+                                            for (cb_itr = 0; cb_itr < qca_nl_drv_ctx.qca_driver_events.sta_ev.assoc_cb_cnt; cb_itr++) {
+                                                assoc_cb = qca_nl_drv_ctx.qca_driver_events.sta_ev.newapassociated_cb[cb_itr];
+                                                if (assoc_cb != NULL) {
+                                                    (assoc_cb)(apIndex,&assoc_dev);
+                                                }
                                             }
                                     }
                                     break;
@@ -2634,10 +2767,13 @@ static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sys
                            memcpy(&event.u, data + IW_EV_LCP_LEN, sizeof(event.u));
                            disassocEvent = (const struct iw_event *)&event;
                            reason = disassocEvent->u.data.flags;
-                           if ( callback != NULL) {
-                                   int apIndex = -1;
-                                   wifi_getIndexFromName(ifname, &apIndex);
-                                   (*callback)(apIndex, mac, reason);
+                           apIndex = -1;
+                           wifi_getIndexFromName(ifname, &apIndex);
+                           for (cb_itr = 0; cb_itr < qca_nl_drv_ctx.qca_driver_events.sta_ev.disassoc_cb_cnt; cb_itr++) {
+                               callback = qca_nl_drv_ctx.qca_driver_events.sta_ev.disassociated_cb[cb_itr];
+                               if (callback != NULL) {
+                                   (callback)(apIndex, mac, reason);
+                               }
                            }
                    }
                            break;
@@ -2651,6 +2787,8 @@ static void qca_handle_iw_event(const u_int8_t *data, u_int32_t dataLen, int sys
         }
         data += event.len;
     }
+#endif
+    return RETURN_OK;
 }
 
 static int get_interface_vlans(char *iface, vlan_info *out, int *out_sz, int buf_sz)
@@ -2661,6 +2799,10 @@ static int get_interface_vlans(char *iface, vlan_info *out, int *out_sz, int buf
     int vlan_id;
     FILE *vlan_fp = NULL;
 
+    if ((NULL == iface) || (NULL == out) || (NULL == out_sz))
+    {
+        return RETURN_ERR;
+    }
     vlan_fp = fopen("/proc/net/vlan/config", "r");
     if (vlan_fp == NULL)
     {
@@ -2701,6 +2843,10 @@ static bool qca_isVlan(char* iface)
     char base_iface[32];
     bool ret = false;
 
+    if (NULL == iface)
+    {
+        return RETURN_ERR;
+    }
     vlan_fp = fopen("/proc/net/vlan/config", "r");
     if (vlan_fp == NULL) {
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error opening /proc/net/vlan/config", __func__, __LINE__);
@@ -2729,6 +2875,10 @@ static int qca_get_iface_master(char* iface, char* master, int sz)
     int len;
     char *base_name;
 
+    if ((NULL == iface) || (NULL == master))
+    {
+        return RETURN_ERR;
+    }
     snprintf(master_path, sizeof(master_path), "/sys/class/net/%s/master", iface);
     if(access(master_path, F_OK) != 0)
     {
@@ -2775,6 +2925,10 @@ static int qca_handle_wds_sta_iface(struct ifinfomsg *ifi)
     int vap_idx;
     int mld_idx;
 
+    if (NULL == ifi)
+    {
+        return RETURN_ERR;
+    }
     if((if_indextoname (ifi->ifi_index, (char*)wds_ifname) != NULL)) {
        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Event for ifname:%s type:%d flags:%d change_mask:%d", __func__, __LINE__,
                                                wds_ifname, ifi->ifi_type, ifi->ifi_flags, ifi->ifi_change );
@@ -2812,7 +2966,7 @@ static int qca_handle_wds_sta_iface(struct ifinfomsg *ifi)
     }
 
     if (strncmp(parent_ifname, "mld", strlen("mld")) == 0) {
-        snprintf(cmd, sizeof(cmd), "syscfg show | grep MapBSSType=72 | cut -d . -f 2");
+        snprintf(cmd, sizeof(cmd), "qc-config show | grep MapBSSType=72 | cut -d . -f 2");
         memset(buf, sizeof(buf), 0);
         ret = _syscmd(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0))
@@ -2852,8 +3006,8 @@ static int qca_handle_wds_sta_iface(struct ifinfomsg *ifi)
             return RETURN_OK;
         }
     } else if (strncmp(parent_ifname, "ath", strlen("ath")) == 0) {
-        snprintf(cmd, sizeof(cmd), "syscfg get wireless.%s.network", parent_ifname);
-        ret = _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "wireless.%s.network", parent_ifname);
+        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0))
         {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error in executing cmd %s and output buff is %s", __func__, __LINE__, cmd, buf);
@@ -2951,9 +3105,15 @@ static int qca_handle_driver_events(struct nlmsghdr *hdr)
 
             attr = RTA_NEXT(attr, attrlen);
         }
+        return RETURN_OK;
+    }
+    else
+    {
+        return RETURN_ERR;
     }
 }
 
+#if 0
 static void qc_netlink_receive(int sock, void *eloop_ctx, void *sock_ctx)
 {
     struct sockaddr_nl from;
@@ -3065,9 +3225,11 @@ err:
 out:
     return -1;
 }
+#endif
 
 void qca_nl_wifi_deinit()
 {
+#if 0
     if (qca_nl_drv_ctx.g_cfg80211_ctx != NULL) {
         wifi_destroy_nl80211(qca_nl_drv_ctx.g_cfg80211_ctx);
         free(qca_nl_drv_ctx.g_cfg80211_ctx);
@@ -3075,6 +3237,7 @@ void qca_nl_wifi_deinit()
     }
 
     wifi_hal_dbg_print(WIFI_HAL_INFO,"\n[%s]:[%d] NL deinit success \n", __func__,__LINE__);
+#endif
 }
 
 void cfg80211_aclgetmac_cb(struct cfg80211_data *buffer)
@@ -3098,7 +3261,7 @@ static char *macaddr_to_str(u_int8_t *addr)
 
     return string;
 }
-
+#if 0
 int send_command_set_cfg80211( wifi_cfg80211_context *cfgCtx, const char *ifname, int link, int op, int ven_sub_cmd, int cmd, int *data, size_t buflen)
 {
     int ret;
@@ -3117,7 +3280,7 @@ int send_command_set_cfg80211( wifi_cfg80211_context *cfgCtx, const char *ifname
     else
     {
             buffer.length = buflen;
-    }
+   }
     buffer.parse_data = 0;
     if (cmd == QCA_NL80211_VENDOR_SUBCMD_GET_ACLMAC) {
         buffer.callback = &cfg80211_aclgetmac_cb;
@@ -3165,6 +3328,7 @@ int send_command_get_cfg80211( wifi_cfg80211_context *cfgCtx, const char *ifname
 
     return 0;
 }
+#endif
 
 /* For Getting Current Interface Name from corresponding hostapd configuration  */
 void GetInterfaceName(char *interface_name, char *conf_file)
@@ -3225,7 +3389,7 @@ static int qca_FileParamRead(char *conf_file, char *param, char *output,
     char cmd[MAX_CMD_SIZE]={'\0'};
     char buf[MAX_BUF_SIZE]={'\0'};
     int ret = 0;
-    snprintf(cmd, sizeof(cmd), "cat %s | grep \"^%s=\" | cut -d \"=\" -f 2- | "
+    snprintf(cmd, sizeof(cmd), "cat %s | grep \"^%s=\" | cut -d \"=\" -f2- | "
              "head -n1 | tr -d \"\\n\"", conf_file, param);
     ret = _syscmd(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0))
@@ -3289,11 +3453,12 @@ static int qca_FileParamWrite(char *conf_file, struct hostapd_params *list,
 /* Replacing qca_FileParamWrite For Updating parameters with Special Characters to corresponding hostapd configuration */
 int qca_FileParamUpdate(char *conf_file, char *key, char *value)
 {
-    char buf[128] = {0}, tmp[128] = {0};
+    char buf[128] = {0};
     char *tempFile = strdup("tmpfileXXXXXX");
     int tempFileDescriptor = mkstemp(tempFile);
     FILE *tempStream = fdopen(tempFileDescriptor, "w");
     FILE *fp = fopen(conf_file, "r");
+    int key_len = strlen(key);
 
     if(fp == NULL) {
 	wifi_hal_dbg_print(WIFI_HAL_ERR,"Unable to open conf file Exiting %s:%d\n",__func__, __LINE__);
@@ -3306,30 +3471,25 @@ int qca_FileParamUpdate(char *conf_file, char *key, char *value)
 	return RETURN_ERR;
     }
 
-    while(fgets(buf, sizeof(buf), fp) != NULL)
-    {
-        if(strncmp(buf, key, strlen(key)) == 0)
-	{
+    while (fgets(buf, sizeof(buf), fp) != NULL) {
+        if ((strlen(buf) >= key_len) && (strncmp(buf, key, key_len) == 0) && (buf[key_len] == '=')) {
             if (value == NULL) {
                   continue;
             }
-            snprintf(tmp, sizeof(tmp), "%s=%s\n", key, value);
+            fprintf(tempStream, "%s=%s\n", key, value);
+        } else {
+            fprintf(tempStream, "%s", buf);
         }
-        else
-        {
-            strlcpy(tmp, buf, sizeof(buf));
-        }
-        if(tmp != NULL || tmp != "\n") {
-                fprintf(tempStream, "%s", tmp);
-	}
     }
 
     fclose(fp);
     fclose(tempStream);
 
-    remove(conf_file);
-    rename(tempFile, conf_file);
-
+    if (rename(tempFile, conf_file) != 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Rename failed %s -> %s", tempFile, conf_file);
+        unlink(tempFile);
+        return RETURN_ERR;
+    }
     free(tempFile);
 
     return RETURN_OK;
@@ -3401,6 +3561,7 @@ static int qca_hostapdProcessUpdate(int index, char *conf_file,
 
 static int qca_reloadAp(int index, char *conf_file)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0}, buf[MAX_BUF_SIZE] = {0};
     char ifname[32] = {0}, ctrl_interface[MAX_BUF_SIZE] = {0};
     int ret = 0, mld_index, i,radio, be_enabled;
@@ -3466,10 +3627,12 @@ static int qca_reloadAp(int index, char *conf_file)
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Failed to Execute command : %s", cmd);
                     return RETURN_ERR;
                 }
+#if (MAX_NUM_RADIOS == 3)
                 if (i == wifi_radios.index_6g)
                 {
                     qca_Reload6GVaps(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[i]);
                 }
+#endif
             }
         }
     }
@@ -3518,6 +3681,13 @@ static int qca_reloadAp(int index, char *conf_file)
         }
     }
     return RETURN_OK;
+#else
+/*
+   tx vap info is lost when we do hostapd_cli -p /var/run/hostapd-wifi%d -i %s disable
+   Reusing qca_hostapdRaw_Rem_Add
+*/
+    return qca_hostapdRaw_Rem_Add(index);
+#endif
 }
 
 static int qca_EnableInterface(int apIndex)
@@ -3533,8 +3703,8 @@ static int qca_EnableInterface(int apIndex)
     int be_enabled, mld_index, j;
 
     wifi_getApRadioIndex(apIndex, &radio);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable",radio);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable",radio);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if((strlen(buf) != 0) && (enable !=0))
     {
@@ -3607,7 +3777,9 @@ static int qca_DisableInterface(int apIndex)
     int be_enabled = -1, mld_index = -1, j, i;
     int radioIndex = 0, IsTxVap = 0, mbss_grp = -1, new_mbss_grp = -1;
     char mld_interface_name[IFNAMSIZ] = {0};
+#if (MAX_NUM_RADIOS == 3)
     int *ptr = RADIO_VAPS_6G;
+#endif
 
     ret = wifi_getApRadioIndex(apIndex, &radioIndex);
     if (ret == RETURN_ERR) {
@@ -3624,6 +3796,7 @@ static int qca_DisableInterface(int apIndex)
     be_enabled = qca_Is11beEnabled(radioIndex);
     if (!be_enabled)
     {
+#if (MAX_NUM_RADIOS == 3)
         if (radioIndex == wifi_radios.index_6g) {
             if ((ret = getCfg80211ToolValue(interface_name, "g_mbss_tx_vdev", &IsTxVap)) != 0 ||
                     (ret = getCfg80211ToolValue(interface_name, "g_mbss_grp", &mbss_grp)) != 0) {
@@ -3631,6 +3804,7 @@ static int qca_DisableInterface(int apIndex)
                 return RETURN_ERR;
             }
         }
+#endif
 
         snprintf(cmd, sizeof(cmd), "wpa_cli -g /var/run/hostapd/global raw REMOVE %s", interface_name);
         ret = _syscmd(cmd, buf, sizeof(buf));
@@ -3640,6 +3814,7 @@ static int qca_DisableInterface(int apIndex)
             return RETURN_ERR;
         }
 
+#if (MAX_NUM_RADIOS == 3)
         if (IsTxVap && (radioIndex == wifi_radios.index_6g)) {
             for (i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
 
@@ -3666,6 +3841,7 @@ static int qca_DisableInterface(int apIndex)
                 }
             }
         }
+#endif
     }
     else
     {
@@ -3686,6 +3862,7 @@ static int qca_DisableInterface(int apIndex)
                     return RETURN_ERR;
                 }
 
+#if (MAX_NUM_RADIOS == 3)
                 if (radioIndex == wifi_radios.index_6g) {
                     if ((ret = getCfg80211ToolValue(mld_interface_name, "g_mbss_tx_vdev", &IsTxVap)) != 0 ||
                             (ret = getCfg80211ToolValue(mld_interface_name, "g_mbss_grp", &mbss_grp)) != 0) {
@@ -3693,6 +3870,7 @@ static int qca_DisableInterface(int apIndex)
                         return RETURN_ERR;
                     }
                 }
+#endif
 
                 snprintf(cmd, sizeof(cmd), "wpa_cli -g /var/run/hostapd/global raw REMOVE %s", mld_interface_name);
                 ret = _syscmd(cmd, buf, sizeof(buf));
@@ -3703,6 +3881,7 @@ static int qca_DisableInterface(int apIndex)
                 }
             }
 
+#if (MAX_NUM_RADIOS == 3)
             //If given apIndex is 6G txvap, then restart the 6G vap of same MBSS group.
             if (IsTxVap && (radioIndex == wifi_radios.index_6g)) {
                 for (i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -3729,12 +3908,13 @@ static int qca_DisableInterface(int apIndex)
                     }
                 }
             }
+#endif
         }
     }
     return RETURN_OK;
 }
 
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
   void qca_reload6G( ) {
        for (int j = 0; j<MAX_6G_INTERFACES; j++)
        {
@@ -3746,6 +3926,7 @@ static int qca_DisableInterface(int apIndex)
   }
 #endif
 
+#if (MAX_NUM_RADIOS == 3)
 int qca_Reload6GVaps(int apIndex)
 {
     char cmd[MAX_CMD_SIZE] = {0};
@@ -3893,6 +4074,7 @@ int qca_Reload6GVaps(int apIndex)
 
     return RETURN_OK;
 }
+#endif
 
 bool is_vap_in_radio (int vapindex, int radioindex)
 {
@@ -3964,30 +4146,8 @@ bool disable_vaps_before_radio (int radioindex, int vaps[], int maxInterface)
             be_enabled = qca_Is11beEnabled(radioindex);
             if(be_enabled)
             {
-                ret = qca_GetMldIndex(vaps[i], &mld_index);
-                if(ret == RETURN_ERR)
-                {
-                    wifi_hal_dbg_print(WIFI_HAL_ERR,"Failed to get mld_index for vap ath%d \n",vaps[i]);
-                }
-
-                ret = qca_GetCfg80211InterfaceName(vaps[i], interface_name);
-                if(ret != 0)
-                    return RETURN_ERR;
-
-                snprintf(cmd,sizeof(cmd), "ifconfig %s down", interface_name);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && strlen(buf) == 0)
-                {
-                    wifi_hal_dbg_print(WIFI_HAL_ERR,"Failed to disable vap %s \n",interface_name);
-                }
-                snprintf(cmd,sizeof(cmd), "brctl delif %s %s", PRIMARY_BRIDGE, interface_name);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && strlen(buf) == 0)
-                {
-                    wifi_hal_dbg_print(WIFI_HAL_ERR,"Failed to remove interace from bridge \n");
-                }
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"Disabling vap ath%d \n",vaps[i]);
-
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"calling qca_DisableInterface for vap index %d",vaps[i]);
+                qca_DisableInterface(vaps[i]);
             }
             else
             {
@@ -4046,6 +4206,7 @@ int qca_EnableVapsOnRadioEnable (int radioIndex)
                     continue;
          }
     }
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == wifi_radios.index_6g)
     {
          for(i=0;i<ARRAY_SZ_6G;i++)
@@ -4055,6 +4216,7 @@ int qca_EnableVapsOnRadioEnable (int radioIndex)
                     continue;
         }
     }
+#endif
    return RETURN_OK;
 }
 
@@ -4065,14 +4227,13 @@ static int qca_EnableWiFi(int radioIndex)
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0, i = 0, enable = 0;
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable", radioIndex);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable", radioIndex);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if((strlen(buf) != 0) && (enable ==0))
     {
-        snprintf(cmd, sizeof(cmd), "syscfg set wireless.wifi%d.enable 1", radioIndex);
-        _syscmd(cmd, buf, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "syscfg commit");_syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable", radioIndex);
+        qcconfig_set_param(cmd, "1");
     }
     snprintf(cmd, sizeof(cmd), "ifconfig %s%d up", RADIO_PREFIX, radioIndex);
     ret = _syscmd(cmd, buf, sizeof(buf));
@@ -4102,10 +4263,12 @@ static int qca_DisableWiFi(int radioIndex)
     {
          disable_vaps_before_radio(radioIndex, VAP_RADIO_5G, ARRAY_SZ(VAP_RADIO_5G));
     }
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == wifi_radios.index_6g)
     {
          disable_vaps_before_radio(radioIndex, VAP_RADIO_6G, ARRAY_SZ(VAP_RADIO_6G));
     }
+#endif
     else
     {
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s: unable to disable radio: %d", __func__, radioIndex);
@@ -4118,10 +4281,8 @@ static int qca_DisableWiFi(int radioIndex)
     {
         return RETURN_ERR;
     }
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.wifi%d.enable 0", radioIndex);
-    _syscmd(cmd, buf, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg commit");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable", radioIndex);
+    qcconfig_set_param(cmd, "0");
     return RETURN_OK;
 }
 
@@ -4138,10 +4299,12 @@ int qca_getRadioIndexFromRDKIndex(int radioIndex)
     {
        radioIndex = wifi_radios.index_5g;
     }
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == RDK_6G_RADIO)
     {
         radioIndex = wifi_radios.index_6g;
     }
+#endif
 
     if(!isValidRadioIndex(radioIndex))
     {
@@ -4149,7 +4312,7 @@ int qca_getRadioIndexFromRDKIndex(int radioIndex)
         return RETURN_ERR;
     }
 
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, radioIndex:%d Exiting %s:%d\n", radioIndex, __func__, __LINE__);
     return radioIndex;
 }
 
@@ -4266,6 +4429,7 @@ static void qca_get_macacl_cb(struct cfg80211_data *buffer)
 
 int wifi_getApAclDevices(int apIndex, CHAR *macArray, uint buf_size)
 {
+#if 0
     char ifname[IFNAMSIZ] = {0};
     int link;
     struct cfg80211_data buffer = {0};
@@ -4324,6 +4488,7 @@ int wifi_getApAclDevices(int apIndex, CHAR *macArray, uint buf_size)
     pthread_mutex_unlock(&macAclMutex);
     wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d maclist:\n%s", __func__,
         __LINE__, macArray);
+#endif
     return RETURN_OK;
 }
 
@@ -4399,7 +4564,7 @@ int wifi_getApRadioIndex(int apIndex, int *output_int)
     {
         return RETURN_ERR;
     }
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
     if((apIndex >=PRI_6G && apIndex <= MAX_6G_VAP_IDX) || (apIndex >= MIN_6G_ADD_VAP_IDX && apIndex <= MAX_6G_ADD_VAP_IDX)
                     || (apIndex == MAX_ADDITIONAL_VAP_IDX))
     {
@@ -4427,7 +4592,7 @@ int wifi_getApRDKRadioindex(int apIndex, int *output_int)
     {
         return RETURN_ERR;
     }
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
     if((apIndex >=PRI_6G && apIndex <= MAX_6G_VAP_IDX) || (apIndex >= MIN_6G_ADD_VAP_IDX && apIndex <= MAX_6G_ADD_VAP_IDX)
                     || (apIndex == MAX_ADDITIONAL_VAP_IDX))
     {
@@ -4510,7 +4675,7 @@ int wifi_getRadioIfName(int radioIndex, CHAR *output_string)
         return RETURN_ERR;
     }
 
-    snprintf(output_string, 64, "%s%d", RADIO_PREFIX, radioIndex);
+    snprintf(output_string, 8, "%s%d", RADIO_PREFIX, radioIndex);
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
@@ -4541,7 +4706,7 @@ int wifi_getSSIDRadioIndex(int ssidIndex, int *radioIndex)
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s Invalid SSID Index value \n",__func__);
         return RETURN_ERR;
     }
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
     if((ssidIndex >=PRI_6G && ssidIndex <= MAX_6G_VAP_IDX) || (ssidIndex >= MIN_6G_ADD_VAP_IDX && ssidIndex <= MAX_6G_ADD_VAP_IDX) || (ssidIndex == MAX_ADDITIONAL_VAP_IDX))
     {
         *radioIndex = wifi_radios.index_6g;
@@ -4661,6 +4826,10 @@ int wifi_getApSecurityModeEnabled(int apIndex, char *output)
 	{
             snprintf(output, 128, "WPA3-Personal-Transition");
 	}
+        else if(strncmp(authMode,"SAECompatibleAuthentication", strlen("SAECompatibleAuthentication")) == 0)
+        {
+            snprintf(output, 128, "WPA3-PCM");
+        }
         else
         {
            snprintf(output, 128, "WPA2-Personal");
@@ -4675,7 +4844,7 @@ int wifi_getApSecurityModeEnabled(int apIndex, char *output)
     return RETURN_OK;
 }
 
-void qca_setHostapdRadioChannel(int radioIndex, ULONG channel)
+int qca_setHostapdRadioChannel(int radioIndex, ULONG channel)
 {
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d, Channel:%lu",__func__, __LINE__,
 			radioIndex,channel);
@@ -4749,6 +4918,7 @@ void qca_setHostapdRadioChannel(int radioIndex, ULONG channel)
 			}
 		}
 	}
+#if (MAX_NUM_RADIOS == 3)
 	else if (radioIndex == wifi_radios.index_6g)
 	{
 		for (apIndex = 0; apIndex < MAX_NUM_VAP_PER_RADIO; apIndex++)
@@ -4775,6 +4945,7 @@ void qca_setHostapdRadioChannel(int radioIndex, ULONG channel)
 			}
 		}
 	}
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",
 			__func__, __LINE__);
 	return RETURN_OK;
@@ -4782,6 +4953,7 @@ void qca_setHostapdRadioChannel(int radioIndex, ULONG channel)
 
 INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 {
+#if 0
         int band = radioIndex;
         int shortgi = 0;
         FILE * fphtcap = NULL;
@@ -4802,6 +4974,10 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
         int link;
         int be_enabled;
         char interface_name[IFNAMSIZ] = {0};
+        char vht_cap_file[MAX_BUF_SIZE];
+        FILE *vhtcap_fp = NULL;
+        char vhtcap_buf[MAX_BUF_SIZE] = {0};
+        int len;
 
         qca_getRadiosIndex();
         ret = qca_GetHostapdConfName(apIndex, conf_file);
@@ -4836,21 +5012,64 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
             return RETURN_ERR;
         }
 
-        if(be_enabled)
-        {
-            ret = snprintf(htcap_file, sizeof(htcap_file), "/sys/class/net/%s/link%d/cfg80211_htcaps_link%d", interface_name, qca_GetHwLinkId(radioIndex), qca_GetHwLinkId(radioIndex));
+        if(be_enabled) {
+            ret = snprintf(htcap_file, sizeof(htcap_file),
+                "/sys/class/net/%s/link%d/cfg80211_htcaps_link%d", interface_name,
+                qca_GetHwLinkId(radioIndex), qca_GetHwLinkId(radioIndex));
             if ((ret < 0) || (ret >= (int)sizeof(htcap_file))) {
-	            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error writing ht_cap_file",
+                    __func__, __LINE__);
+                return RETURN_ERR;
+            }
+
+            ret = snprintf(vht_cap_file, sizeof(vht_cap_file),
+                "/sys/class/net/%s/link%d/cfg80211_vhtcaps_link%d", interface_name,
+                qca_GetHwLinkId(radioIndex), qca_GetHwLinkId(radioIndex));
+            if ((ret < 0) || (ret >= (int)sizeof(htcap_file))) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error writing vht_cap_file",
+                __func__, __LINE__);
+                return RETURN_ERR;
+            }
+        } else {
+            ret = snprintf(htcap_file, sizeof(htcap_file), "/sys/class/net/%s/cfg80211_htcaps",
+                interface_name);
+            if ((ret < 0) || (ret >= (int)sizeof(htcap_file))) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error writing ht_cap_file",__func__,
+                    __LINE__);
+                return RETURN_ERR;
+            }
+            ret = snprintf(vht_cap_file, sizeof(vht_cap_file), "/sys/class/net/%s/cfg80211_vhtcaps",
+                interface_name);
+            if ((ret < 0) || (ret >= (int)sizeof(htcap_file))) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error writing vht_cap_file",__func__,
+                    __LINE__);
                 return RETURN_ERR;
             }
         }
-        else
-        {
-            ret = snprintf(htcap_file, sizeof(htcap_file), "/sys/class/net/%s/cfg80211_htcaps", interface_name);
-            if ((ret < 0) || (ret >= (int)sizeof(htcap_file))) {
-	            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
+
+        vhtcap_fp = fopen(vht_cap_file, "r");
+        if (vhtcap_fp == NULL) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Could not read vht caps", __func__, __LINE__);
+            return RETURN_ERR;
+        }
+
+        if (fgets(vhtcap_buf, sizeof(vhtcap_buf), vhtcap_fp) == NULL) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to read line from vht caps file",
+                __func__, __LINE__);
+            fclose(vhtcap_fp);
+            return RETURN_ERR;
+        }
+        fclose(vhtcap_fp);
+
+        len = strlen(vhtcap_buf);
+        if (len > 0 && vhtcap_buf[len - 1] == '\n') {
+            vhtcap_buf[len - 1] = '\0';
+        }
+
+        if (vhtcap_buf[0] != '\0') {
+            params[count].name = "vht_capab";
+            params[count].value = vhtcap_buf;
+            count++;
         }
 
         fphtcap = fopen(htcap_file, "r");
@@ -4868,7 +5087,6 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 
         strlcpy(ht,htcap_buffer,sizeof(ht));
         strlcpy(htcap_buffer,"[HT20]", sizeof("[HT20]"));
-        strlcpy(shortgi_buffer,"[SHORT-GI-20]", sizeof("[SHORT-GI-20]"));
 
         ret = qca_GetCfg80211InterfaceName(apIndex, cmd);
         if(ret == RETURN_ERR)
@@ -4997,12 +5215,14 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 
                 snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT20]");
                 if ((chan == 36) || (chan == 44) || (chan == 52) || (chan == 60) ||
-                        (chan == 100) || (chan == 108) || (chan == 116) || (chan == 124) ||
-                        (chan == 132) || (chan == 140) || (chan == 149) || (chan == 157)) {
-                snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
+                    (chan == 100) || (chan == 108) || (chan == 116) || (chan == 124) ||
+                    (chan == 132) || (chan == 140) || (chan == 149) || (chan == 157) ||
+                    (chan == 165) || (chan == 173)) {
+                    snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
                 } else if ((chan == 40) || (chan == 48) || (chan == 56) || (chan == 64) ||
-                            (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
-                            (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161)) {
+                    (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
+                    (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161) ||
+                    (chan == 169) || (chan == 177)) {
                  snprintf(htcap_buffer, sizeof(htcap_buffer),"[HT40-]");
                 } else {
                     printf("invalid channel\n");
@@ -5021,15 +5241,16 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 
             case QCA_HAL_IEEE80211_PHYMODE_11NA_HT40PLUS:
                 if ((chan == 40) || (chan == 48) || (chan == 56) || (chan == 64) ||
-                            (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
-                            (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161)) {
-		snprintf(cmd,sizeof(cmd),"cfg80211tool %s%d mode 11NAHT40MINUS ", AP_PREFIX, apIndex);
-         	_syscmd(cmd, buf, sizeof(buf));
-		snprintf(htcap_buffer, sizeof(htcap_buffer),"[HT40-]");
-		strlcpy(g_5g_default_mode, "11NAHT40MINUS", sizeof(g_5g_default_mode));
+                    (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
+                    (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161) ||
+                    (chan == 169) || (chan == 177)) {
+                    snprintf(cmd,sizeof(cmd),"cfg80211tool %s%d mode 11NAHT40MINUS ", AP_PREFIX, apIndex);
+                    _syscmd(cmd, buf, sizeof(buf));
+                    snprintf(htcap_buffer, sizeof(htcap_buffer),"[HT40-]");
+                    strlcpy(g_5g_default_mode, "11NAHT40MINUS", sizeof(g_5g_default_mode));
                 } else {
-                snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
-		}
+                    snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
+                }
                 if (shortgi) {
                     snprintf(shortgi_buffer, sizeof("[SHORT-GI-40]"), "[SHORT-GI-40]");
                 }
@@ -5042,17 +5263,17 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                 count++;
                 break;
             case QCA_HAL_IEEE80211_PHYMODE_11NA_HT40MINUS:
-
-	       if ((chan == 36) || (chan == 44) || (chan == 52) || (chan == 60) ||
-                        (chan == 100) || (chan == 108) || (chan == 116) || (chan == 124) ||
-                        (chan == 132) || (chan == 140) || (chan == 149) || (chan == 157)) {
+                if ((chan == 36) || (chan == 44) || (chan == 52) || (chan == 60) ||
+                    (chan == 100) || (chan == 108) || (chan == 116) || (chan == 124) ||
+                    (chan == 132) || (chan == 140) || (chan == 149) || (chan == 157) ||
+                    (chan == 165) || (chan == 173)) {
                 snprintf(cmd,sizeof(cmd),"cfg80211tool %s%d mode 11NAHT40PLUS", AP_PREFIX, apIndex);
                 _syscmd(cmd, buf, sizeof(buf));
                 snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
-		strlcpy(g_5g_default_mode, "11NAHT40PLUS", sizeof(g_5g_default_mode));
-	       } else {
-                snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40-]");
-	       }
+                strlcpy(g_5g_default_mode, "11NAHT40PLUS", sizeof(g_5g_default_mode));
+                } else {
+                    snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40-]");
+                }
                 if (shortgi) {
                     snprintf(shortgi_buffer, sizeof("[SHORT-GI-40]"), "[SHORT-GI-40]");
                 }
@@ -5165,13 +5386,15 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                     printf("invalid channel\n");
                 }
                 if ((chan == 36) || (chan == 44) || (chan == 52) || (chan == 60) ||
-                        (chan == 100) || (chan == 108) || (chan == 116) || (chan == 124) ||
-                        (chan == 132) || (chan == 140) || (chan == 149) || (chan == 157)) {
-                snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
+                    (chan == 100) || (chan == 108) || (chan == 116) || (chan == 124) ||
+                    (chan == 132) || (chan == 140) || (chan == 149) || (chan == 157) ||
+                    (chan == 165) || (chan == 173)) {
+                    snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40+]");
                 } else if ((chan == 40) || (chan == 48) || (chan == 56) || (chan == 64) ||
-                            (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
-                            (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161)) {
-                snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40-]");
+                    (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
+                    (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161) ||
+                    (chan == 169) || (chan == 177)) {
+                    snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40-]");
                 } else {
                     printf("invalid channel\n");
                 }
@@ -5287,7 +5510,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                 } else if ((chan == 40) || (chan == 48) || (chan == 56) || (chan == 64) ||
                             (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
                             (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161) ||
-                            (chan == 169) || (chan == 177))	{
+                            (chan == 169) || (chan == 177)) {
                 snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40-]");
                 } else {
                     printf("invalid channel\n");
@@ -5377,6 +5600,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                   params[count].value = channel;
                   count++;
 
+#if (MAX_NUM_RADIOS == 3)
                   if (band == wifi_radios.index_6g) {
                     if (chan == 2){
                         params[count].name = "op_class";
@@ -5388,6 +5612,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 			count++;
                   }
                 }
+#endif
                 break;
 
             case QCA_HAL_IEEE80211_PHYMODE_11AXA_HE40PLUS:
@@ -5406,7 +5631,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                     params[count].name = "he_oper_chwidth";
                     params[count].value = "0";
                     count++;
-                    if (band != wifi_radios.index_6g) {
+                    if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                        if (!(idx = (chan / 4) % 2)){
                            params[count].name = "he_oper_centr_freq_seg0_idx";
                            snprintf(channel,sizeof(channel), "%d", chan - 2);
@@ -5489,7 +5714,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 		     params[count].value = "1";
 		     count++;
 
-                     if (band != wifi_radios.index_6g) {
+                     if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                         idx = (chan / 4) % 4;
                         if (!idx) {
                              snprintf(channel,sizeof(channel), "%d", chan - 6);
@@ -5515,7 +5740,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                         }else if ((chan == 40) || (chan == 48) || (chan == 56) || (chan == 64) ||
                              (chan == 104) || (chan == 112) || (chan == 120) || (chan == 128) ||
                              (chan == 136) || (chan == 144) || (chan == 153) || (chan == 161) ||
-                             (chan == 165) || (chan == 173)) {
+                             (chan == 169) || (chan == 177)) {
                               snprintf(htcap_buffer, sizeof(htcap_buffer), "[HT40-]");
                         }
                         else {
@@ -5563,7 +5788,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                      params[count].name = "he_oper_chwidth";
                      params[count].value = "2";
 		     count++;
-                     if (band != wifi_radios.index_6g) {
+                     if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                         if ((chan == 132) || (chan == 136) || (chan == 144)) {
                                params[count].name = "he_oper_chwidth";
                                params[count].value = "1";
@@ -5584,7 +5809,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                         params[count].value = "163";
                          count++;
                      }
-                       else if ((chan == 132) || (chan == 136) || (chan == 144)) {
+                       else if ((chan == 132) || (chan == 136) || (chan == 140) || (chan == 144)) {
                              idx = (chan / 4) % 4;
                              if (!idx)
                                  snprintf(channel,sizeof(channel), "%d", chan - 6);
@@ -5661,7 +5886,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                  break;
             case QCA_HAL_IEEE80211_PHYMODE_11AXA_HE80_80:
 
-                 if (band != wifi_radios.index_6g) {
+                 if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                      params[count].name = "ieee80211n";
                      params[count].value = "1";
                      count++;
@@ -5709,6 +5934,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                      params[count].value = htcap;
                      count++;
 
+#if (MAX_NUM_RADIOS == 3)
                      if (band == wifi_radios.index_6g) {
                         if (chan == 2) {
                            params[count].name = "op_class";
@@ -5721,6 +5947,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 			   count++;
 		        }
                      }
+#endif
 
                  break;
 
@@ -5740,7 +5967,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                  params[count].name = "ieee80211be";
                  params[count].value = "1";
                  count++;
-                 if (band != wifi_radios.index_6g) {
+                 if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                      if ((chan == 36) || (chan == 44) || (chan == 52) ||
                          (chan == 60) || (chan == 100) || (chan == 108) ||
                          (chan == 116) || (chan == 124) || (chan == 132) ||
@@ -5786,7 +6013,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                          snprintf(htcap_buffer, sizeof(htcap_buffer),"[HT40-]");
                      }
                      params[count].name = "ht_capab";
-                     snprintf(htcap, sizeof(htcap), "%s %s%s", ht,htcap_buffer,shortgi_buffer);
+                     snprintf(htcap, sizeof(htcap), "%s %s", ht,htcap_buffer);
                      params[count].value = htcap;
                      count++;
                  }
@@ -5822,7 +6049,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                  params[count].value = "1";
                  count++;
                  idx = (chan / 4) % 4;
-                 if (band != wifi_radios.index_6g) {
+                 if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                      if ((chan == 36) || (chan == 44) || (chan == 52) ||
                          (chan == 60) || (chan == 100) || (chan == 108) ||
                          (chan == 116) || (chan == 124) || (chan == 132) ||
@@ -5897,7 +6124,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                  params[count].name = "ieee80211be";
                  params[count].value = "1";
                  count++;
-                 if (band != wifi_radios.index_6g) {
+                 if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                      if ((chan == 36) || (chan == 44) || (chan == 52) ||
                          (chan == 60) || (chan == 100) || (chan == 108) ||
                          (chan == 116) || (chan == 124) || (chan == 132) ||
@@ -6017,7 +6244,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                  params[count].name = "ieee80211be";
                  params[count].value = "1";
                  count++;
-                 if (band != wifi_radios.index_6g) {
+                 if (band == wifi_radios.index_2g || band == wifi_radios.index_5g) {
                     if ((chan == 36) || (chan == 44) || (chan == 52) ||
                         (chan == 60) || (chan == 100) || (chan == 108) ||
                         (chan == 116) || (chan == 124) || (chan == 132) ||
@@ -6044,15 +6271,16 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                    else if ((chan == 100) || (chan == 104) || (chan == 108) ||
                             (chan == 112) || (chan == 116) || (chan == 120) ||
                             (chan == 124) || (chan == 128))
-                       idx = 114;
+                       // for kernel 6.x this is changed from 114 to 130
+                       idx = 130;
                    else if ((chan == 149) || (chan == 153) || (chan == 157) ||
                             (chan == 161) || (chan == 165) || (chan == 169) ||
                             (chan == 173) || (chan == 177))
                        idx = 163;
 
                     params[count].name = "eht_oper_chwidth";
-                    params[count].value = "2";
-                    count++;
+                    // for kernel 6.x this is changed from 2 to 9
+                    params[count].value = "9";
 
                    if ((chan == 132) || (chan == 136) || (chan == 140) ||
                        (chan == 144)) {
@@ -6066,14 +6294,14 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                        else if (idx == 3)
                            idx = chan - 2;
 
-                    params[count].name = "eht_oper_chwidth";
-                    params[count].value = "1";
+                       params[count].name = "eht_oper_chwidth";
+                       params[count].value = "1";
+                    }
                     count++;
                     params[count].name = "ht_capab";
                     snprintf(htcap, sizeof(htcap), "%s %s%s", ht,htcap_buffer,shortgi_buffer);
                     params[count].value = htcap;
                     count++;
-                      }
                    } else {
                     params[count].name = "op_class";
                     params[count].value = "137";
@@ -6097,7 +6325,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                     else if ((chan == 129) || (chan == 133) || (chan == 137) ||
                              (chan == 141) || (chan == 145) || (chan == 149) ||
                              (chan == 153) || (chan == 157))
-                        idx = 1127;
+                        idx = 127;
                     else if ((chan == 161) || (chan == 165) || (chan == 169) ||
                              (chan == 173) || (chan == 177) || (chan == 181) ||
                              (chan == 185) || (chan == 189))
@@ -6108,7 +6336,8 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                         idx = 191;
 
                     params[count].name = "eht_oper_chwidth";
-                    params[count].value = "4";
+                    // for kernel 6.x this is changed from 4 to 9
+                    params[count].value = "9";
                     count++;
                   }
                   params[count].name = "eht_oper_centr_freq_seg0_idx";
@@ -6186,6 +6415,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
                 break;
         }
 
+#if (MAX_NUM_RADIOS == 3)
         if (band == wifi_radios.index_6g){
 		if ( mode != QCA_HAL_IEEE80211_PHYMODE_11AXA_HE40PLUS && mode != QCA_HAL_IEEE80211_PHYMODE_11AXA_HE40MINUS && mode != QCA_HAL_IEEE80211_PHYMODE_11AXA_HE40) {
 		   snprintf(htcap, sizeof(htcap), "[LDPC][SMPS-DYNAMIC][TX-STBC][RX-STBC-1][MAX-AMSDU-7935][DSSS_CCK-40]");
@@ -6193,6 +6423,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 		   count++;
 	       }
 	}
+#endif
 
         ret = qca_FileParamWrite(conf_file, params, count);
         if(ret == RETURN_ERR)
@@ -6200,7 +6431,7 @@ INT qca_update_hapd_params(int apIndex, int radioIndex, char *channel_mode )
 	    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
             return RETURN_ERR;
         }
-
+#endif
         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
         return RETURN_OK;
 
@@ -6225,10 +6456,17 @@ INT qca_host_apd_sync (int radioIndex ,char* channel_mode )
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
+    if(ptr == NULL)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d\n",__func__, __LINE__);
+        return RETURN_ERR;
+    }
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++)
     {
         if(isValidAPIndex(*(ptr+i))) 
@@ -6236,9 +6474,10 @@ INT qca_host_apd_sync (int radioIndex ,char* channel_mode )
             qca_update_hapd_params(*(ptr+i), radioIndex, channel_mode);
 
             wifi_getApRadioIndex(*(ptr+i), &radio);
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable",radio);
-            _syscmd(cmd, buf, sizeof(buf));
-            enable = atoi(buf);
+            memset(buf, 0, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable",radio);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
+	    enable = atoi(buf);
             if((strlen(buf) != 0) && (enable !=0))
             {
                 ret = qca_mapbsstype_status(*(ptr+i));
@@ -6261,7 +6500,8 @@ INT qca_host_apd_sync (int radioIndex ,char* channel_mode )
                         {
                             if(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j] != -1)
                             {
-                                snprintf(cmd,sizeof(cmd),"wpa_cli -g /var/run/hostapd/global raw REMOVE %s:%d", mld_interface_name, qca_GetHwLinkId(j));
+                                wifi_getApRadioIndex(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j], &radio);
+                                snprintf(cmd,sizeof(cmd),"wpa_cli -g /var/run/hostapd/global raw REMOVE %s:%d", mld_interface_name, qca_GetHwLinkId(radio));
                                 ret = _syscmd(cmd, buf, sizeof(buf));
                                 if (ret != 0)
                                 {
@@ -6275,7 +6515,8 @@ INT qca_host_apd_sync (int radioIndex ,char* channel_mode )
                         {
                             if(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j] != -1)
                             {
-                                snprintf(path, sizeof(path), "/sys/class/net/%s/link%d", mld_interface_name, qca_GetHwLinkId(j));
+                                wifi_getApRadioIndex(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j], &radio);
+                                snprintf(path, sizeof(path), "/sys/class/net/%s/link%d", mld_interface_name, qca_GetHwLinkId(radio));
                                 if (access(path, F_OK) != 0) {
                                     wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d link %d is not yet created for %s\n",
                                         __func__, __LINE__, qca_GetHwLinkId(j), mld_interface_name);
@@ -6301,10 +6542,12 @@ INT qca_host_apd_sync (int radioIndex ,char* channel_mode )
                                     return RETURN_ERR;
                                 }
 
+#if (MAX_NUM_RADIOS == 3)
                                 if (j == wifi_radios.index_6g)
                                 {
                                     qca_Reload6GVaps(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j]);
                                 }
+#endif
                             }
                         }
                     }
@@ -6344,10 +6587,12 @@ INT qca_host_apd_sync (int radioIndex ,char* channel_mode )
                             wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
                             return RETURN_ERR;
                         }
+#if (MAX_NUM_RADIOS == 3)
                         if (radioIndex == wifi_radios.index_6g)
                         {
                             qca_Reload6GVaps(*(ptr+i));
                         }
+#endif
                     }
                 }
             }
@@ -6503,10 +6748,12 @@ int wifi_setRadioChannel(int radioIndex, ULONG channel)
     else if (!strcmp(buf, "160MHz")) bandwidth = 160;
     else if (!strcmp(buf, "320MHz")) bandwidth = 320;
 
+#if (MAX_NUM_RADIOS == 3)
         if(radioIndex == wifi_radios.index_6g)
         {
                 snprintf(cmd, sizeof(cmd), "cfg80211tool %s doth_ch_chwidth %d 5 %d 3",interface_name, channel, bandwidth);
         }
+#endif
         else
         {
                 snprintf(cmd, sizeof(cmd), "cfg80211tool %s doth_ch_chwidth %d 5 %d",interface_name, channel, bandwidth);
@@ -6645,6 +6892,11 @@ int wifi_setApSecurityModeEnabled(int apIndex, char *encMode)
 		strlcpy(securityType, "11i", sizeof(securityType));
 		strlcpy(authMode, "SAEAuthentication", sizeof(authMode));
 	}
+    else if (security_mode_table[i].enum_val == COSA_DML_WIFI_SECURITY_WPA3_PCM)
+    {
+        strlcpy(securityType, "11i", sizeof(securityType));
+        strlcpy(authMode, "SAECompatibleAuthentication", sizeof(authMode));
+    }
 	else if (security_mode_table[i].enum_val == COSA_DML_WIFI_SECURITY_WPA2_Enterprise)
 	{
 		//zqiu: Add radius support
@@ -6737,6 +6989,7 @@ int wifi_setApSecurityModeEnabled(int apIndex, char *encMode)
 
 INT qca_getChannelMode(INT apIndex, BOOL *gOnly, BOOL *nOnly, BOOL *acOnly, BOOL *axOnly)
 {
+#if 0
         char cmd[MAX_CMD_SIZE] = {0};
         char buf[MAX_BUF_SIZE] = {0};
         int ret = 0;
@@ -6812,7 +7065,7 @@ INT qca_getChannelMode(INT apIndex, BOOL *gOnly, BOOL *nOnly, BOOL *acOnly, BOOL
                 }
                 *axOnly = pure11ax;
         }
-
+#endif
         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
         return RETURN_OK;
 }
@@ -6904,6 +7157,7 @@ int wifi_getRadioStandard(int radioIndex,char *output_string,
 
 INT wifi_getRadioGuardInterval(INT radioIndex, CHAR *output_string)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	int apIndex = 0;
 	int ret = 0;
@@ -6954,19 +7208,21 @@ INT wifi_getRadioGuardInterval(INT radioIndex, CHAR *output_string)
 	{
 	        strlcpy(output_string, "3200nsec", sizeof("3200nsec"));
 	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioGuardInterval(INT radioIndex, CHAR *string)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int apIndex = 0;
 	int short_gi = 0;
 	int ret = 0;
     int link;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%s\n",__func__, __LINE__,
 			apIndex,string);
@@ -7008,6 +7264,11 @@ INT wifi_setRadioGuardInterval(INT radioIndex, CHAR *string)
 	{
 		short_gi = 3;
 	}
+    else
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Invalid short_gi value: %s", string);
+        return RETURN_ERR;
+    }
 
     ret = qca_GetCfg80211InterfaceName(apIndex, cmd);
     if(ret == RETURN_ERR)
@@ -7023,27 +7284,21 @@ INT wifi_setRadioGuardInterval(INT radioIndex, CHAR *string)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-shortgi %d",
-			AP_PREFIX, apIndex, short_gi);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-shortgi", AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", short_gi);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_getRadioOperatingChannelBandwidth(INT radioIndex, CHAR *output_string)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int apIndex;
@@ -7122,6 +7377,7 @@ INT wifi_getRadioOperatingChannelBandwidth(INT radioIndex, CHAR *output_string)
 	}
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Return value: %s RadioIndex: %d Exiting %s:%d\n",output_string, radioIndex, __func__, __LINE__);
+#endif
 	return RETURN_OK;
 }
 
@@ -7147,11 +7403,13 @@ void  wifi_apAuthEvent_callback_register(wifi_apAuthEvent_callback callback_proc
 //Deprecated
 int  wifi_setRadio11nGreenfieldEnable(int radioIndex, unsigned char enable)
  {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int apIndex = 0;
     int link;
+	char value[MAX_BUF_SIZE] = {0};
 
 	radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
 
@@ -7178,14 +7436,16 @@ int  wifi_setRadio11nGreenfieldEnable(int radioIndex, unsigned char enable)
 	}
 
 	memset(cmd,0,sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-puren %d",
-			AP_PREFIX, apIndex, enable);
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren",
+			AP_PREFIX, apIndex);
 
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(value, sizeof(value), "%d", enable);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
+#endif
 	return RETURN_OK;
 }
 
@@ -7203,6 +7463,7 @@ int wifi_getSSIDTrafficStats(int ssidIndex, wifi_ssidTrafficStats_t *output_stru
 
 int wifi_getApMacAddressControlMode(int apIndex, int *output_filterMode)
 {
+#if 0
     int ret = 0;
     int ifname[IFNAMSIZ] = {0};
     int link = -1;
@@ -7235,6 +7496,7 @@ int wifi_getApMacAddressControlMode(int apIndex, int *output_filterMode)
         return RETURN_ERR;
     }
     *output_filterMode = macmode;
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 
     return RETURN_OK;
@@ -7515,7 +7777,7 @@ int wifi_setApWpaEncryptionMode(int apIndex, char *encMode)
             params[0].name  = "wpa_pairwise";
             params[0].value = enc_type;
             params[1].name  = "rsn_pairwise";
-            params[1].value = enc_type;;
+            params[1].value = enc_type;
         }
 	else if (strncmp(encMode, "WPA3TKIPCCMP",12) == 0)
 	{
@@ -7525,6 +7787,24 @@ int wifi_setApWpaEncryptionMode(int apIndex, char *encMode)
             params[1].value = "CCMP";
             param_count = 2;
 	}
+        else if (strncmp(encMode, "AESandGCMPEncryption",20) == 0)
+        {
+            strlcpy(enc_type, "GCMP CCMP", sizeof(enc_type));
+            params[0].name  = "wpa_pairwise";
+            params[0].value = enc_type;
+            params[1].name  = "rsn_pairwise";
+            params[1].value = enc_type;
+            param_count = 2;
+        }
+        else if (strncmp(encMode, "AESandGCMP256Encryption",23) == 0)
+        {
+            strlcpy(enc_type, "GCMP-256 CCMP", sizeof(enc_type));
+            params[0].name  = "wpa_pairwise";
+            params[0].value = enc_type;
+            params[1].name  = "rsn_pairwise";
+            params[1].value = enc_type;
+            param_count = 2;
+        }
         else
         {
             strlcpy(enc_type, "CCMP", sizeof(enc_type));
@@ -7559,6 +7839,24 @@ int wifi_setApWpaEncryptionMode(int apIndex, char *encMode)
 	    params[0].value = "GCMP-256 CCMP";
 	    param_count = 1;
 	}
+        else if (strncmp(encMode, "AESandGCMPEncryption",20) == 0)
+        {
+            strlcpy(enc_type, "GCMP CCMP", sizeof(enc_type));
+            params[0].name  = "wpa_pairwise";
+            params[0].value = enc_type;
+            params[1].name  = "rsn_pairwise";
+            params[1].value = enc_type;
+            param_count = 2;
+        }
+        else if (strncmp(encMode, "AESandGCMP256Encryption",23) == 0)
+        {
+            strlcpy(enc_type, "GCMP-256 CCMP", sizeof(enc_type));
+            params[0].name  = "wpa_pairwise";
+            params[0].value = enc_type;
+            params[1].name  = "rsn_pairwise";
+            params[1].value = enc_type;
+            param_count = 2;
+        }
 	else
         {
             strlcpy(enc_type, "CCMP", sizeof(enc_type));
@@ -7595,6 +7893,24 @@ int wifi_setApWpaEncryptionMode(int apIndex, char *encMode)
 	    params[1].value = "CCMP";
 	    param_count = 2;
 	}
+        else if (strncmp(encMode, "AESandGCMPEncryption",20) == 0)
+        {
+            strlcpy(enc_type, "GCMP CCMP", sizeof(enc_type));
+            params[0].name  = "wpa_pairwise";
+            params[0].value = enc_type;
+            params[1].name  = "rsn_pairwise";
+            params[1].value = enc_type;
+            param_count = 2;
+        }
+        else if (strncmp(encMode, "AESandGCMP256Encryption",23) == 0)
+        {
+            strlcpy(enc_type, "GCMP-256 CCMP", sizeof(enc_type));
+            params[0].name  = "wpa_pairwise";
+            params[0].value = enc_type;
+            params[1].name  = "rsn_pairwise";
+            params[1].value = enc_type;
+            param_count = 2;
+        }
         else
         {
             strlcpy(enc_type, "CCMP", sizeof(enc_type));
@@ -7713,17 +8029,25 @@ int wifi_getApWpaEncryptionMode(INT apIndex, CHAR *output_string)
         return RETURN_OK;
     }
 
-    if (strncmp(cmd,"TKIP",4) == 0)
+    if (strncmp(cmd,"TKIP CCMP",9) == 0)
     {
-        strlcpy(output_string,"TKIPEncryption",25);
+        strlcpy(output_string,"TKIPandAESEncryption",25);
     }
     else if(strncmp(cmd,"CCMP",4) == 0)
     {
         strlcpy(output_string,"AESEncryption",25);
     }
-    else if(strncmp(cmd,"TKIP CCMP",9) == 0)
+    else if(strncmp(cmd,"TKIP",4) == 0)
     {
-       strlcpy(output_string,"TKIPandAESEncryption",25);
+       strlcpy(output_string,"TKIPEncryption",25);
+    }
+    else if(strncmp(cmd,"GCMP CCMP",9) == 0)
+    {
+       strlcpy(output_string,"AESandGCMPEncryption",25);
+    }
+    else if(strncmp(cmd,"GCMP-256 CCMP",13) == 0)
+    {
+       strlcpy(output_string,"AESandGCMP256Encryption",25);
     }
 
     wifi_hal_dbg_print(WIFI_HAL_INFO,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
@@ -7870,17 +8194,11 @@ int qca_dpp_enable(int apIndex)
                     return RETURN_ERR;
                 }
 
-                snprintf(cmd, sizeof(cmd), "syscfg set mld%d-dpp-enable 1", mld_index);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd, sizeof(cmd), "mld%d-dpp-enable", mld_index);
+                ret = qcconfig_set_param(cmd, "1");
+                if (ret != 0)
                 {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
-                    return RETURN_ERR;
-                }
-
-                ret = _syscmd("syscfg commit", buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
-                {
                     return RETURN_ERR;
                 }
             }
@@ -7928,20 +8246,13 @@ int qca_dpp_enable(int apIndex)
                     return RETURN_ERR;
                 }
 
-                snprintf(cmd, sizeof(cmd), "syscfg set mld%d-dpp-enable 1", mld_index);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd, sizeof(cmd), "mld%d-dpp-enable", mld_index);
+                ret = qcconfig_set_param(cmd, "1");
+                if (ret != 0)
                 {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                     return RETURN_ERR;
                 }
-
-                ret = _syscmd("syscfg commit", buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
-                {
-                    return RETURN_ERR;
-                }
-
             }
 
             else if ((strcmp(old_mode, "WPA-PSK SAE") == 0) || (strcmp(old_mode, "WPA-PSK SAE SAE-EXT-KEY") == 0))
@@ -7987,20 +8298,13 @@ int qca_dpp_enable(int apIndex)
                     return RETURN_ERR;
                 }
 
-                snprintf(cmd, sizeof(cmd), "syscfg set mld%d-dpp-enable 1", mld_index);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd, sizeof(cmd), "mld%d-dpp-enable", mld_index);
+                ret = qcconfig_set_param(cmd, "1");
+                if (ret != 0)
                 {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                     return RETURN_ERR;
                 }
-
-                ret = _syscmd("syscfg commit", buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
-                {
-                    return RETURN_ERR;
-                }
-
             }
             else
             {
@@ -8102,17 +8406,11 @@ int qca_dpp_enable(int apIndex)
 			}
 
 			dpp_enabled_vap[apIndex] = 1;
-			snprintf(cmd, sizeof(cmd), "syscfg set ath%d-dpp-enable 1", apIndex);
-			ret = _syscmd(cmd, buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
+			snprintf(cmd, sizeof(cmd), "ath%d-dpp-enable", apIndex);
+			ret = qcconfig_set_param(cmd, "1");
+			if (ret != 0)
 			{
 				wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
-				return RETURN_ERR;
-			}
-
-			ret = _syscmd("syscfg commit", buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
-			{
 				return RETURN_ERR;
 			}
 		}
@@ -8162,20 +8460,13 @@ int qca_dpp_enable(int apIndex)
 			}
 
 			dpp_enabled_vap[apIndex] = 1;
-			snprintf(cmd, sizeof(cmd), "syscfg set ath%d-dpp-enable 1", apIndex);
-			ret = _syscmd(cmd, buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
+			snprintf(cmd, sizeof(cmd), "ath%d-dpp-enable", apIndex);
+			ret = qcconfig_set_param(cmd, "1");
+			if (ret != 0)
 			{
 				wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 				return RETURN_ERR;
 			}
-
-			ret = _syscmd("syscfg commit", buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
-			{
-				return RETURN_ERR;
-			}
-
 		}
 
 		else if ((strcmp(old_mode, "WPA-PSK SAE") == 0) || (strcmp(old_mode, "WPA-PSK SAE SAE-EXT-KEY") == 0))
@@ -8224,20 +8515,13 @@ int qca_dpp_enable(int apIndex)
 			}
 
 			dpp_enabled_vap[apIndex] = 1;
-			snprintf(cmd, sizeof(cmd), "syscfg set ath%d-dpp-enable 1", apIndex);
-			ret = _syscmd(cmd, buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
+			snprintf(cmd, sizeof(cmd), "ath%d-dpp-enable", apIndex);
+			ret = qcconfig_set_param(cmd, "1");
+			if (ret != 0)
 			{
 				wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 				return RETURN_ERR;
 			}
-
-			ret = _syscmd("syscfg commit", buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
-			{
-				return RETURN_ERR;
-			}
-
 		}
 		else
 		{
@@ -8379,7 +8663,7 @@ int qca_dpp_bootstrap(int apIndex, char *dpp_uri)
                     return RETURN_ERR;
                 }
 
-                snprintf(cmd, sizeof(cmd), "hostapd_cli -i %s%d -p %s dpp_bootstrap_set %s conf=sta-sae ssid=%s pass=%s configurator=1", MLD_PREFIX, mld_index, ctrl_interface, uri_ret, hex_ssid, hex_pass);
+                snprintf(cmd, sizeof(cmd), "hostapd_cli -i %s%d -p %s set dpp_configurator_params \"conf=sta-sae ssid=%s pass=%s configurator=1\"", MLD_PREFIX, mld_index, ctrl_interface, hex_ssid, hex_pass);
                 ret = _syscmd(cmd, buf, sizeof(buf));
                 if (ret != 0)
                 {
@@ -8524,7 +8808,7 @@ int qca_dpp_bootstrap(int apIndex, char *dpp_uri)
 				return RETURN_ERR;
 			}
 
-			snprintf(cmd, sizeof(cmd), "hostapd_cli -i %s%d -p %s dpp_bootstrap_set %s conf=sta-sae ssid=%s pass=%s configurator=1", AP_PREFIX, apIndex, ctrl_interface, uri_ret, hex_ssid, hex_pass);
+			snprintf(cmd, sizeof(cmd), "hostapd_cli -i %s%d -p %s set dpp_configurator_params \"conf=sta-sae ssid=%s pass=%s configurator=1\"", AP_PREFIX, apIndex, ctrl_interface, hex_ssid, hex_pass);
 			ret = _syscmd(cmd, buf, sizeof(buf));
 			if (ret != 0)
 			{
@@ -8626,20 +8910,13 @@ int qca_dpp_disable(int apIndex)
                 return RETURN_ERR;
             }
 
-            snprintf(cmd, sizeof(cmd), "syscfg set mld%d-dpp-enable 0", mld_index);
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0))
+            snprintf(cmd, sizeof(cmd), "mld%d-dpp-enable", mld_index);
+            ret = qcconfig_set_param(cmd, "0");
+            if (ret != 0)
             {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 return RETURN_ERR;
             }
-
-            ret = _syscmd("syscfg commit", buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0))
-            {
-                return RETURN_ERR;
-            }
-
         }
         else {
 
@@ -8665,20 +8942,13 @@ int qca_dpp_disable(int apIndex)
 
                 dpp_enabled_vap[apIndex] = 0;
 
-                snprintf(cmd, sizeof(cmd), "syscfg set ath%d-dpp-enable 0", apIndex);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd, sizeof(cmd), "ath%d-dpp-enable", apIndex);
+                ret = qcconfig_set_param(cmd, "0");
+                if (ret != 0)
                 {
                         wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                         return RETURN_ERR;
                 }
-
-                ret = _syscmd("syscfg commit", buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
-                {
-                        return RETURN_ERR;
-                }
-
         }
 
     }
@@ -8713,12 +8983,12 @@ INT qca_dpp_reload(int apIndex)
         if(qca_GetMldIndex(apIndex, &mld_index) != RETURN_OK)
             return RETURN_ERR;
 
-        snprintf(cmd, sizeof(cmd), "syscfg get mld%d-dpp-enable", mld_index);
+        snprintf(cmd, sizeof(cmd), "mld%d-dpp-enable", mld_index);
     }
     else {
-        snprintf(cmd, sizeof(cmd), "syscfg get ath%d-dpp-enable", apIndex);
+        snprintf(cmd, sizeof(cmd), "ath%d-dpp-enable", apIndex);
     }
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 	if ((ret != 0) && (strlen(buf) == 0))
 	{
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
@@ -8795,8 +9065,8 @@ INT qca_is_dpp_enabled(int apIndex, BOOL *output_bool)
 
         memset(cmd, 0, sizeof(cmd));
         memset(buf, 0, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "syscfg get mld%d-dpp-enable",mld_index);
-        ret = _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "mld%d-dpp-enable",mld_index);
+        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0)) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s failed", __func__, __LINE__, cmd);
             return RETURN_ERR;
@@ -8818,6 +9088,7 @@ INT qca_is_dpp_enabled(int apIndex, BOOL *output_bool)
 
 INT wifi_getApWpsEnable(INT apIndex, BOOL *output_bool)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int get_wps = 0;
@@ -8850,7 +9121,7 @@ INT wifi_getApWpsEnable(INT apIndex, BOOL *output_bool)
 		return RETURN_ERR;
 	}
 	*output_bool = get_wps;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_INFO, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
 	return RETURN_OK;
 }
@@ -8862,6 +9133,7 @@ INT wifi_getApWpsEnable(INT apIndex, BOOL *output_bool)
 //Deprecated
 INT wifi_getRadioAutoChannelSupported(INT radioIndex, BOOL *output_bool)
 {
+#if 0
         char buf[MAX_BUF_SIZE] = {0};
         int ret = 0;
         int apIndex = 0;
@@ -8889,6 +9161,7 @@ INT wifi_getRadioAutoChannelSupported(INT radioIndex, BOOL *output_bool)
                 return RETURN_ERR;
         }
         *output_bool = get_ACS;
+#endif
         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
         return RETURN_OK;
 }
@@ -9097,9 +9370,14 @@ int wifi_getRadioChannel(int radioIndex, unsigned long *output_ulong)
 {
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
-    int apIndex;
-    int ret = 0, be_enabled;
     char if_name[64] = {0};
+    int ret = 0;
+    /* Strict mapping: RDK radio index → wlan interface name
+     * { 0, 0, "radio1", "wlan0" }
+     * { 0, 1, "radio2", "wlan1" }
+     * { 0, 2, "radio3", "wlan6" }
+     */
+    static const char *rdk_to_wlan[] = { "wlan0", "wlan1", "wlan6" };
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",
                        __func__, __LINE__, radioIndex);
@@ -9109,44 +9387,35 @@ int wifi_getRadioChannel(int radioIndex, unsigned long *output_ulong)
         return RETURN_ERR;
     }
 
-    qca_getRadiosIndex();
-    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
-
-    if(radioIndex == RETURN_ERR)
+    if (radioIndex < 0 ||
+        radioIndex >= (int)(sizeof(rdk_to_wlan) / sizeof(rdk_to_wlan[0])))
     {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,
+                           "%s:%d Invalid RDK radio index %d\n",
+                           __func__, __LINE__, radioIndex);
         return RETURN_ERR;
     }
 
-    apIndex = qca_getDefaultApIndex(radioIndex);
+    strlcpy(if_name, rdk_to_wlan[radioIndex], sizeof(if_name));
 
-    if(!isValidAPIndex(apIndex))
-    {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"Default Interface %s%d is not Enabled"
-                           , AP_PREFIX, apIndex);
-        return RETURN_ERR;
-    }
+    wifi_hal_dbg_print(WIFI_HAL_DBG,
+                       "%s:%d Using interface %s for radioIndex %d\n",
+                       __func__, __LINE__, if_name, radioIndex);
 
-    be_enabled = qca_Is11beEnabled(radioIndex);
-    ret = qca_GetCfg80211InterfaceName(apIndex, if_name);
-    if(ret == RETURN_ERR)
-    {
-        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    if (be_enabled)
-        snprintf(cmd, sizeof(cmd), "iw dev %s info | grep \"link %d:\" -A 2 | grep channel | cut -d ' ' -f4", if_name, qca_GetHwLinkId(radioIndex));
-    else
-        snprintf(cmd, sizeof(cmd), "iw dev %s info | grep channel | cut -d ' ' -f2", if_name);
+    snprintf(cmd, sizeof(cmd),
+             "iw dev %s info | grep channel | cut -d ' ' -f2", if_name);
     ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    if ((ret != 0) || (strlen(buf) == 0))
     {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,
+                           "%s:%d RETURN_ERR, failed to get channel for %s\n",
+                           __func__, __LINE__, if_name);
         return RETURN_ERR;
     }
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d channel: %s\n",
                        __func__, __LINE__, buf);
-    sscanf(buf,"%lu", output_ulong);
+    sscanf(buf, "%lu", output_ulong);
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",
                        __func__, __LINE__);
@@ -9167,8 +9436,8 @@ int wifi_getRadioAutoChannelEnable(int radioIndex, unsigned char *output_bool)
     {
         return RETURN_ERR;
     }
-     snprintf(cmd, sizeof(cmd), "syscfg get ACS_global_Enable-%s%d-mode",RADIO_PREFIX,radioIndex);
-     _syscmd(cmd, buf, sizeof(buf));
+     snprintf(cmd, sizeof(cmd), "ACS_global_Enable-%s%d-mode",RADIO_PREFIX,radioIndex);
+     qcconfig_get_param(cmd, buf, sizeof(buf));
      *output_bool = atoi(buf);
 
   /*  apIndex = qca_getDefaultApIndex(radioIndex);
@@ -9262,6 +9531,7 @@ int wifi_setRadioEnable(int radioIndex, unsigned char enable)
         snprintf(cmd_radio, sizeof(cmd_radio), "%s%d%s","echo ",enable," > "
                  "/var/Get5gRadioEnable.txt");
     }
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == wifi_radios.index_6g)
     {
         snprintf(cmd_ssid, sizeof(cmd_ssid), "%s%d%s","echo ",GetssidEnable," >"
@@ -9269,6 +9539,7 @@ int wifi_setRadioEnable(int radioIndex, unsigned char enable)
         snprintf(cmd_radio, sizeof(cmd_radio), "%s%d%s","echo ",enable," > "
                  "/var/Get6gRadioEnable.txt");
     }
+#endif
     else
     {
        wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d: Failed to set Radio: %d enable: %d\n",__func__, __LINE__, radioIndex, enable);
@@ -9289,14 +9560,14 @@ int wifi_setRadioEnable(int radioIndex, unsigned char enable)
 
     if (enable && !radio_state)
     {
-            snprintf(cmd_ssid, sizeof(cmd_ssid), "syscfg set wireless.wifi%d.Enable_state 1",radioIndex);
-            system(cmd_ssid);
+            snprintf(cmd_ssid, sizeof(cmd_ssid), "wireless.wifi%d.Enable_state",radioIndex);
+            ret = qcconfig_set_param(cmd_ssid, "1");
             return qca_EnableWiFi(radioIndex);
     }
     else if (!enable && radio_state)
     {
-            snprintf(cmd_ssid, sizeof(cmd_ssid), "syscfg set wireless.wifi%d.Enable_state 0",radioIndex);
-            system(cmd_ssid);
+            snprintf(cmd_ssid, sizeof(cmd_ssid), "wireless.wifi%d.Enable_state",radioIndex);
+            ret = qcconfig_set_param(cmd_ssid, "0");
             return qca_DisableWiFi(radioIndex);
     }
     else {
@@ -9344,8 +9615,8 @@ int wifi_getRadioEnable(int radioIndex, BOOL *output_bool)
     {
            memset(cmd, 0, sizeof(cmd));
            memset(buf, 0, sizeof(buf));
-           snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.Enable_state", radioIndex);
-           ret = _syscmd(cmd, buf, sizeof(buf));
+           snprintf(cmd, sizeof(cmd), "wireless.wifi%d.Enable_state", radioIndex);
+           qcconfig_get_param(cmd, buf, sizeof(buf));
            val = atoi(buf);
            if(val == 1){
                    *output_bool = 1;
@@ -9477,6 +9748,7 @@ int wifi_applyRadioSettings(int radioIndex)
          }
          //system("brctl addif brlan2 gretap0.101");
     }
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == wifi_radios.index_6g)
     {
          ret = wifi_setApSsidAdvertisementEnable(PRI_6G,FALSE);
@@ -9485,6 +9757,7 @@ int wifi_applyRadioSettings(int radioIndex)
              return RETURN_ERR;
          }
     }
+#endif
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
@@ -9492,14 +9765,16 @@ int wifi_applyRadioSettings(int radioIndex)
 
 static int stringToFetchNlCommand(char *str)
 {
+#if 0
 	char nl_cmd[NL_CMD_MAX], nl_type[NL_CMD_MAX], nl_op[NL_CMD_MAX], iface[NL_CMD_MAX],nl_value[NL_CMD_MAX], nl_extra[NL_CMD_MAX];
 	int max_idx;
-	int op;
+    int op = 0;
 	int vendor_sub_cmd;
 	int sub_cmd;
 	int ret = 0;
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
+	char interface_name[IFNAMSIZ] = {0};
     int apIndex;
     int link;
 
@@ -9514,7 +9789,9 @@ static int stringToFetchNlCommand(char *str)
 	}
 	else if(!strcmp(nl_type, "phyMode"))
 	{
-		snprintf(cmd, sizeof(cmd), "cfg80211tool %s mode %s", iface, nl_value);
+		sscanf(iface,"ath%d", &apIndex);
+		ret = qca_GetInterfaceName(apIndex, interface_name);
+		snprintf(cmd, sizeof(cmd), "cfg80211tool %s mode %s", interface_name, nl_value);
 		ret = _syscmd(cmd, buf, sizeof(buf));
 		if ((ret != 0) && (strlen(buf) == 0))
 		{
@@ -9570,8 +9847,9 @@ static int stringToFetchNlCommand(char *str)
 				{
 					int value;
 					value = atoi(nl_value);
-
-					snprintf(cmd, sizeof(cmd), "cfg80211tool %s %s %d", iface, nl_op, value);
+					sscanf(iface,"ath%d", &apIndex);
+					ret = qca_GetInterfaceName(apIndex, interface_name);
+					snprintf(cmd, sizeof(cmd), "cfg80211tool %s %s %d", interface_name, nl_op, value);
                                         ret = _syscmd(cmd, buf, sizeof(buf));
 					if ((ret != 0) && (strlen(buf) == 0))
 					{
@@ -9596,6 +9874,7 @@ static int stringToFetchNlCommand(char *str)
 	if((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, iface, link, op, vendor_sub_cmd, sub_cmd, nl_value, strlen(nl_value)) < 0)) {
 		wifi_hal_dbg_print(WIFI_HAL_ERR, "%s%d nlwrapper failed \n", __func__, __LINE__);
 	}
+#endif
 	return 0;
 }
 
@@ -9644,7 +9923,7 @@ static int qca_applyWiFiConfigFromSyscfg(int apIndex)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd,sizeof(cmd),"cat /etc/utopia/system_defaults | grep -w %s%d | grep -i wireless | grep -v \"#\" | cut -b 2- > %s",
+    snprintf(cmd,sizeof(cmd),"cat /nvram/config.db | grep -w %s%d | grep -i wireless | grep -v \"#\" > %s",
             RADIO_PREFIX, radioIndex, temp_file);
 
     ret = _syscmd(cmd, buf, sizeof(buf));
@@ -9654,7 +9933,7 @@ static int qca_applyWiFiConfigFromSyscfg(int apIndex)
 	    return RETURN_ERR;
     }
 
-    snprintf(cmd,sizeof(cmd),"cat /etc/utopia/system_defaults | grep -w %s%d | grep -i nl80211 | grep -v \"#\" | cut -b 2- >> %s",
+    snprintf(cmd,sizeof(cmd),"cat /nvram/config.db | grep -w %s%d | grep -i nl80211 | grep -v \"#\" >> %s",
             AP_PREFIX, apIndex, temp_file);
 
     ret = _syscmd(cmd, buf, sizeof(buf));
@@ -9664,7 +9943,7 @@ static int qca_applyWiFiConfigFromSyscfg(int apIndex)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd,sizeof(cmd),"cat /etc/utopia/system_defaults | grep -w %s%d | grep -i iwconfig | grep -v \"#\" | cut -b 2- >> %s",
+    snprintf(cmd,sizeof(cmd),"cat /nvram/config.db | grep -w %s%d | grep -i iwconfig | grep -v \"#\" >> %s",
             AP_PREFIX, apIndex, temp_file);
 
     ret = _syscmd(cmd, buf, sizeof(buf));
@@ -9729,7 +10008,7 @@ static int qca_applSyscfgforradio(int radioIndex)
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,
             radioIndex);
 
-    snprintf(cmd,sizeof(cmd),"syscfg show | grep nl80211 | grep -w %s%d > %s",
+    snprintf(cmd,sizeof(cmd),"qc-config show | grep nl80211 | grep -w %s%d > %s",
             RADIO_PREFIX, radioIndex, temp_file);
 
     ret = _syscmd(cmd, buf, sizeof(buf));
@@ -9832,8 +10111,9 @@ static int qca_addInterface(int apIndex)
 
 	    if(apIndex == PRI_2G || apIndex == PRI_5G || apIndex == PRI_6G)
 	    {
-		 snprintf(cmd, sizeof(cmd), "syscfg get nl80211-phyMode-%s%d-mode", AP_PREFIX,apIndex);
-                ret = _syscmd(cmd, def_mode, sizeof(def_mode));
+		snprintf(cmd, sizeof(cmd), "nl80211-phyMode-%s%d-mode", AP_PREFIX,apIndex);
+		memset(def_mode, 0, sizeof(def_mode));
+                ret = qcconfig_get_param(cmd, def_mode, sizeof(def_mode));
                 if(ret == RETURN_ERR)
                 {
                      wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d\n",__func__, __LINE__);
@@ -9846,7 +10126,17 @@ static int qca_addInterface(int apIndex)
                 }
 
                 sscanf(def_mode, "%s", phymode);
-                phymode[strlen(phymode)+1] = '\0';
+                len = strlen(phymode) + 1;
+                if (len < MAX_BUF_SIZE)
+                {
+                     phymode[strlen(phymode)+1] = '\0';
+                }
+                else
+                {
+                    wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d ERROR: Array size exceeded",
+                        __func__, __LINE__);
+                    return RETURN_ERR;
+                }
 
                 ret = qca_GetInterfaceName(apIndex, interface_name);
                 if(ret == RETURN_ERR)
@@ -9861,16 +10151,22 @@ static int qca_addInterface(int apIndex)
                 }
 	    }
 	    wifi_getApRadioIndex(apIndex, &radio);
-	    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable",radio);
-	    _syscmd(cmd, buf, sizeof(buf));
+	    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable", radio);
+	    memset(buf, 0, sizeof(buf));
+	    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
+	    if (ret != 0 || strlen(buf) == 0) {
+		wifi_hal_dbg_print(WIFI_HAL_ERR, "Failed to get wireless enable state\n");
+		return RETURN_ERR;
+	    }
 	    enable = atoi(buf);
 	    if((strlen(buf) != 0) && (enable !=0))
 	    {
 	        //Skipping VAP bring up for teardown vaps
 	        memset(buf, 0, sizeof(buf));
 	        memset(cmd, 0, sizeof(cmd));
-	        snprintf(cmd, sizeof(cmd), "syscfg get wireless.ath%d.MapBSSType", apIndex);
-	        ret = _syscmd(cmd, buf, sizeof(buf));
+	        snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", apIndex);
+		memset(buf, 0, sizeof(buf));
+	        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 	        if ((ret != 0) && (strlen(buf) == 0)) {
 	            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
           }
@@ -9892,29 +10188,28 @@ static int qca_addInterface(int apIndex)
 	}
 	else
 	{
-	    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.enable",radioIndex);
-	    _syscmd(cmd, buf, sizeof(buf));
+	    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable",radioIndex);
+	    qcconfig_get_param(cmd, buf, sizeof(buf));
 	    enable = atoi(buf);
-	    if((strlen(buf) != 0) && (enable != 0))
-	    {
-	        if(qca_GetMldIndex(apIndex, &mld_index) != RETURN_OK)
-	            return RETURN_ERR;
-
-	        ret = qca_addMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_addMldLink failed in %s:%d\n",__func__, __LINE__);
+        if (qca_GetMldIndex(apIndex, &mld_index) != RETURN_OK) {
+            return RETURN_ERR;
+        }
+        ret = qca_addMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], qca_GetHwLinkId(radioIndex));
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_addMldLink failed in %s:%d\n",__func__, __LINE__);
+            return RETURN_ERR;
+        }
+        if ((strlen(buf) != 0) && (enable != 0)) {
+            if (qca_hostapdRaw_Rem_Add(apIndex) == RETURN_ERR) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_hostapdRaw_Rem_Add failed in %s:%d\n",__func__, __LINE__);
                 return RETURN_ERR;
             }
-                if (qca_hostapdRaw_Rem_Add(apIndex) == RETURN_ERR) {
-                    wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_hostapdRaw_Rem_Add failed in %s:%d\n",__func__, __LINE__);
-                    return RETURN_ERR;
-                }
 	    }
         if(apIndex == PRI_5G) {
         // Set phymode if 320MHz BW is set for 5GHz Radio. This is not stored in hostapd.conf
-            snprintf(cmd, sizeof(cmd), "syscfg get nl80211-phyMode-%s%d-mode", AP_PREFIX,apIndex);
-            ret = _syscmd(cmd, def_mode, sizeof(def_mode));
+            snprintf(cmd, sizeof(cmd), "nl80211-phyMode-%s%d-mode", AP_PREFIX,apIndex);
+	    memset(buf, 0, sizeof(buf));
+            ret = qcconfig_get_param(cmd, def_mode, sizeof(def_mode));
             if (ret == RETURN_ERR) {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error executing %s",__func__, __LINE__, cmd);
             }
@@ -10075,17 +10370,19 @@ static INT qca_prepareHostapdConf(int apIndex)
                                 system(cmd);
                         }
                 }
+#if (MAX_NUM_RADIOS == 3)
                 else if (VAP_RADIO_6G[i] == apIndex) {
                         if (wifi_radios.radio_6g_enabled) {
                                 snprintf(cmd, sizeof(cmd),"echo \"bridge=%s\" >> %s",PRIMARY_BRIDGE,hostapd_file);
                                 system(cmd);
                         }
                 }
+#endif
         }
 
         memset(cmd, 0, sizeof(cmd));
 
-#if defined (_PLATFORM_IPQ807x) || defined (_PLATFORM_IPQ53xx)
+#if defined (_PLATFORM_IPQ807x) || defined (_PLATFORM_IPQ53xx) || (MAX_NUM_RADIOS == 2)
         ret = wifi_getApRadioIndex(apIndex, &radioIndex);
         if(ret == RETURN_ERR)
         {
@@ -10121,14 +10418,8 @@ int qca_copyDefConfigFromSyscfg()
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
 
-    snprintf(cmd,sizeof(cmd),"cat /rom/etc/utopia/system_defaults  | sed 's/[$,]//g; s/=/ /g' | grep nl80211 > %s",
+    snprintf(cmd,sizeof(cmd),"cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 > %s",
              def_file);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-    snprintf(cmd,sizeof(cmd),"awk '/ppe_vp/ {gsub(/[$,]/, \"\"); gsub(/=/, \" \"); print}' /rom/etc/utopia/system_defaults >> %s", def_file);
     ret = _syscmd(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0))
     {
@@ -10143,7 +10434,7 @@ int qca_copyDefConfigFromSyscfg()
 
     while( fgets(syscfg, sizeof(syscfg) , fp) != NULL )
     {
-        snprintf(cmd,sizeof(cmd),"syscfg set %s",
+        snprintf(cmd,sizeof(cmd),"qc-config set %s",
                  syscfg);
         ret = _syscmd(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0))
@@ -10208,6 +10499,7 @@ static int qca_setDefaultPpeVpMode(int radioIndex, char* ppe_value)
 			j++;
 		}
 	}
+#if (MAX_NUM_RADIOS == 3)
 	else if(radioIndex == wifi_radios.index_6g)
 	{
 		for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES ; i++)
@@ -10224,6 +10516,7 @@ static int qca_setDefaultPpeVpMode(int radioIndex, char* ppe_value)
 			j++;
 		}
 	}
+#endif
 	else if(radioIndex == wifi_radios.index_5g)
 	{
 		for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES ; i++)
@@ -10267,24 +10560,27 @@ static int qca_setDefaultPpeVpMode(int radioIndex, char* ppe_value)
 
 }
 
-int wifi_getPpeVpMode(int radioIndex, char *ppe_value)
+int wifi_getPpeVpMode(int radioIndex, char *ppe_value, int size)
 {
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
 
     radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
-    if(radioIndex == RETURN_ERR) {
+    if (radioIndex == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Invalid Radio Index %d", __func__,
+            __LINE__, radioIndex);
         return RETURN_ERR;
     }
-    snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-ppe_vp", radioIndex);
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    memset(buf,0,sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wifi%d-ppe_vp", radioIndex);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0)) {
         wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
         return RETURN_ERR;
     }
-    memset(ppe_value, 0 , sizeof(ppe_value));
-    strlcpy(ppe_value, buf, strlen(buf));
+    memset(ppe_value, 0 , size);
+    strlcpy(ppe_value, buf, size);
     wifi_hal_dbg_print(WIFI_HAL_DBG,"ppe_value is %s in function %s", ppe_value, __func__);
 
     return RETURN_OK;
@@ -10301,8 +10597,10 @@ static int qca_destroyRadioMLDlinks(int radioIndex)
         ptr = RADIO_VAPS_2G;
     } else if (radioIndex == wifi_radios.index_5g) {
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     } else if (radioIndex == wifi_radios.index_6g) {
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -10311,7 +10609,7 @@ static int qca_destroyRadioMLDlinks(int radioIndex)
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d qca_GetMldIndex Failed", __func__, __LINE__);
                 return RETURN_ERR;
             }
-            ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], radioIndex);
+            ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], qca_GetHwLinkId(radioIndex));
             if (ret == RETURN_ERR) {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d qca_deleteMldLink Failed", __func__, __LINE__);
                 return RETURN_ERR;
@@ -10324,28 +10622,38 @@ static int qca_destroyRadioMLDlinks(int radioIndex)
 
 #define PARTNER_LINK_2G 0x1
 #define PARTNER_LINK_5G 0x2
+#if (MAX_NUM_RADIOS == 3)
 #define PARTNER_LINK_6G 0x4
+#endif
 
 static int qca_getPartnerRadios(int radioIndex)
 {
     int mld_itr;
     int radiolink;
     int partner_radios = 0;
+    int be_enabled = 0;
+
+    be_enabled = qca_Is11beEnabled(radioIndex);
+    if (!be_enabled || (qca_GetHwLinkId(radioIndex) == -1)) {
+        return 0;
+    }
 
     for(mld_itr = 0; mld_itr < MAX_MLD_COUNT; mld_itr++) {
-        if ( g_wifi_singleWiPhy.mldInfo[mld_itr].vapIndex[radioIndex] == -1) {
+        if ( g_wifi_singleWiPhy.mldInfo[mld_itr].vapIndex[qca_GetHwLinkId(radioIndex)] == -1) {
             continue;
         }
 
         for (radiolink = 0; radiolink < MAX_MLD_LINK; radiolink++) {
-            if ((radiolink != radioIndex) &&
+            if ((radiolink != qca_GetHwLinkId(radioIndex)) &&
                 g_wifi_singleWiPhy.mldInfo[mld_itr].vapIndex[radiolink] != -1) {
                 if (radiolink == wifi_radios.index_2g) {
                     partner_radios |= PARTNER_LINK_2G;
                 } else if (radiolink == wifi_radios.index_5g) {
                     partner_radios |= PARTNER_LINK_5G;
+#if (MAX_NUM_RADIOS == 3)
                 } else if (radiolink == wifi_radios.index_6g) {
                     partner_radios |= PARTNER_LINK_6G;
+#endif
                 }
             }
         }
@@ -10375,8 +10683,8 @@ int wifi_setPpeVpMode(int radioIndex, char* ppe_value)
 		return RETURN_ERR;
 	}
 
-	snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-ppe_vp", radioIndex);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd), "wifi%d-ppe_vp", radioIndex);
+	ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 	if ((ret != 0) && (strlen(buf) == 0))
 	{
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
@@ -10400,26 +10708,36 @@ int wifi_setPpeVpMode(int radioIndex, char* ppe_value)
         if (partner_radios & PARTNER_LINK_5G) {
             partner_radios |= qca_getPartnerRadios(wifi_radios.index_5g);
         }
+#if (MAX_NUM_RADIOS == 3)
         if (partner_radios & PARTNER_LINK_6G) {
             partner_radios |= qca_getPartnerRadios(wifi_radios.index_6g);
         }
+#endif
 
         if (partner_radios & PARTNER_LINK_2G) {
+            wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Setting PPE_VP mode for 2G while setting"
+                " for QCA radioIndex:%d", __func__, __LINE__, radioIndex);
             offset += snprintf(cmd + offset, sizeof(cmd) - offset,
-                "syscfg set wifi%d-ppe_vp %s ;", wifi_radios.index_2g, ppe_value);
+                "qc-config set wifi%d-ppe_vp %s ;", wifi_radios.index_2g, ppe_value);
         }
         if (partner_radios & PARTNER_LINK_5G) {
+            wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Setting PPE_VP mode for 5G while setting"
+                " for QCA radioIndex:%d", __func__, __LINE__, radioIndex);
             offset += snprintf(cmd + offset, sizeof(cmd) - offset,
-                "syscfg set wifi%d-ppe_vp %s ;", wifi_radios.index_5g, ppe_value);
+                "qc-config set wifi%d-ppe_vp %s ;", wifi_radios.index_5g, ppe_value);
         }
+#if (MAX_NUM_RADIOS == 3)
         if (partner_radios & PARTNER_LINK_6G) {
+            wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Setting PPE_VP mode for 6G while setting"
+                " for QCA radioIndex:%d", __func__, __LINE__, radioIndex);
             offset += snprintf(cmd + offset, sizeof(cmd) - offset,
-                "syscfg set wifi%d-ppe_vp %s ;", wifi_radios.index_6g, ppe_value);
+                "qc-config set wifi%d-ppe_vp %s ;", wifi_radios.index_6g, ppe_value);
         }
+#endif
     }
 
     offset += snprintf(cmd + offset, sizeof(cmd) - offset,
-        "syscfg set wifi%d-ppe_vp %s ; syscfg commit", radioIndex, ppe_value);
+        "qc-config set wifi%d-ppe_vp %s", radioIndex, ppe_value);
 
     ret = _syscmd(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0)) {
@@ -10443,6 +10761,7 @@ int wifi_setPpeVpMode(int radioIndex, char* ppe_value)
 			j++;
 		}
 	}
+#if (MAX_NUM_RADIOS == 3)
     if ((radioIndex == wifi_radios.index_6g) ||
         (partner_radios & PARTNER_LINK_6G)) {
 		for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES ; i++)
@@ -10460,6 +10779,7 @@ int wifi_setPpeVpMode(int radioIndex, char* ppe_value)
 		}
 
 	}
+#endif
     if ((radioIndex == wifi_radios.index_5g) ||
          (partner_radios & PARTNER_LINK_5G)) {
 		for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES ; i++)
@@ -10499,12 +10819,14 @@ int wifi_setPpeVpMode(int radioIndex, char* ppe_value)
                     __func__, __LINE__, wifi_radios.index_5g);
             }
         }
+#if (MAX_NUM_RADIOS == 3)
         if (partner_radios & PARTNER_LINK_6G) {
             if (qca_destroyRadioMLDlinks(wifi_radios.index_6g) != RETURN_OK) {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"%s: %d Error deleting the MLD links of radio %d",
                     __func__, __LINE__, wifi_radios.index_6g);
             }
         }
+#endif
 
         for(int i = 0; i < j; i++) {
             apIndex = array[i];
@@ -10590,6 +10912,7 @@ int wifi_setPpeVpMode(int radioIndex, char* ppe_value)
 
 int qca_set_no_vlan(int radioIndex, int val)
 {
+#if 0
     int ret = 0;
     int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_NO_VLAN;
     char buf[32];
@@ -10606,14 +10929,215 @@ int qca_set_no_vlan(int radioIndex, int val)
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d qca_set_no_vlan failed for input %s %d \n", __func__, __LINE__, buf, val);
         return RETURN_ERR;
     }
+#endif
 
     return RETURN_OK;
+}
+
+static void qca_deinit_vap_cleanup()
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    char delete_cmds[MAX_CMD_SIZE] = {0};
+    char mld_path[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+    int interface_count = 0;
+    int delete_count = 0;
+    int cmd_offset = 0;
+    int link_id = 0;
+    DIR *d;
+    DIR *mld_dir;
+    struct dirent *dir;
+    struct dirent *mld_entry;
+
+    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Cleaning up VAPs", __func__);
+    d = opendir("/sys/class/net");
+    if (d) {
+        while ((dir = readdir(d)) != NULL) {
+            if (strncmp(dir->d_name, "ath", 3) == 0 || strncmp(dir->d_name, "mld", 3) == 0) {
+                interface_count++;
+                wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Removing interface %s", __func__, dir->d_name);
+
+                // handling for MLD interfaces - remove links first
+                if (strncmp(dir->d_name, "mld", 3) == 0) {
+                    snprintf(mld_path, sizeof(mld_path), "/sys/class/net/%s", dir->d_name);
+                    mld_dir = opendir(mld_path);
+                    if (mld_dir) {
+                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Checking for links in %s", __func__, dir->d_name);
+                        while ((mld_entry = readdir(mld_dir)) != NULL) {
+                            // Look for linkX entries (link0, link1, link2, etc.)
+                            if (strncmp(mld_entry->d_name, "link", 4) == 0 &&
+                                strlen(mld_entry->d_name) > 4 &&
+                                isdigit(mld_entry->d_name[4])) {
+                                link_id = atoi(&mld_entry->d_name[4]);
+                                wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Found %s (link_id %d) in %s",
+                                                  __func__, mld_entry->d_name, link_id, dir->d_name);
+                                // Remove link from hostapd: wpa_cli -g /var/run/hostapd/global raw REMOVE mldX:Y
+                                snprintf(cmd, sizeof(cmd), "wpa_cli -g /var/run/hostapd/global raw REMOVE %s:%d",
+                                        dir->d_name, link_id);
+                                ret = _syscmd(cmd, buf, sizeof(buf));
+                                if (ret != RETURN_OK) {
+                                    wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Failed to remove %s:%d from hostapd, ret=%d, output: %s",
+                                                      __func__, dir->d_name, link_id, ret, buf);
+                                } else {
+                                    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Successfully removed %s:%d from hostapd, output: %s",
+                                                      __func__, dir->d_name, link_id, buf);
+                                }
+                                // Delete link: iw dev mldX interface dellink link_id Y
+                                snprintf(cmd, sizeof(cmd), "iw dev %s interface dellink link_id %d",
+                                        dir->d_name, link_id);
+                                ret = _syscmd(cmd, buf, sizeof(buf));
+                                if (ret != RETURN_OK) {
+                                    wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Failed to delete link %d from %s, ret=%d, output: %s",
+                                                      __func__, link_id, dir->d_name, ret, buf);
+                                } else {
+                                    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Successfully deleted link %d from %s, output: %s",
+                                                      __func__, link_id, dir->d_name, buf);
+                                }
+                            }
+                        }
+                        closedir(mld_dir);
+                    } else {
+                        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Failed to open %s", __func__, mld_path);
+                    }
+                }
+                // Remove from hostapd (only for ath interfaces, mld links are already removed)
+                if (strncmp(dir->d_name, "ath", 3) == 0) {
+                    snprintf(cmd, sizeof(cmd), "wpa_cli -g /var/run/hostapd/global raw REMOVE %s", dir->d_name);
+                    ret = _syscmd(cmd, buf, sizeof(buf));
+                    if (ret != RETURN_OK) {
+                        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Failed to remove %s from hostapd, ret=%d, output: %s",
+                                          __func__, dir->d_name, ret, buf);
+                    } else {
+                        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Successfully removed %s from hostapd, output: %s",
+                                          __func__, dir->d_name, buf);
+                    }
+                }
+                // Append delete command to buffer
+                if (cmd_offset < sizeof(delete_cmds) - 50) {
+                    cmd_offset += snprintf(delete_cmds + cmd_offset, sizeof(delete_cmds) - cmd_offset, "iw %s del; ", dir->d_name);
+                    delete_count++;
+                } else {
+                    wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Delete command buffer full, skipping %s", __func__, dir->d_name);
+                }
+            }
+        }
+        closedir(d);
+        // Now execute all collected delete commands together
+        if (delete_count > 0) {
+            wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Deleting %d interfaces with command: %s",
+                              __func__, delete_count, delete_cmds);
+            ret = _syscmd(delete_cmds, buf, sizeof(buf));
+            if (ret != RETURN_OK) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Failed to delete interfaces, ret=%d, output: %s",
+                                  __func__, ret, buf);
+            } else {
+                wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Successfully deleted interfaces, output: %s",
+                                  __func__, buf);
+            }
+        }
+    } else {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s: Failed to open /sys/class/net", __func__);
+        return;
+    }
+    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s: Vap cleanup completed for %d vaps", __func__, interface_count);
+}
+
+static void qca_destroy_nl80211(wifi_cfg80211_context *ctx)
+{
+    struct timespec ts;
+    int rc;
+
+    if (clock_gettime(CLOCK_REALTIME, &ts) == -1) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"Error: %s: clock_gettime failed. Destroying mutex without waiting.", __func__);
+        pthread_mutex_destroy(&ctx->cmd_sock_lock);
+    } else {
+        ts.tv_sec += 3;
+        rc = pthread_mutex_timedlock(&ctx->cmd_sock_lock, &ts);
+        if (rc == 0) {
+            /* Mutex acquired, unlock and destroy */
+            pthread_mutex_unlock(&ctx->cmd_sock_lock);
+            pthread_mutex_destroy(&ctx->cmd_sock_lock);
+        } else if (rc == ETIMEDOUT) {
+            /* Timed out, mutex is still locked */
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error: %s: Timed out after 3 seconds trying to lock mutex. Cannot destroy.", __func__);
+        } else {
+            /* Some other error */
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error: %s: Error locking mutex: %d. Cannot destroy.", __func__, rc);
+        }
+    }
+
+    nl_socket_free(ctx->cmd_sock);
+    if (ctx->event_thread_running) {
+        /*
+         * Make the thread exit
+         */
+        ctx->event_thread_running = 0;
+        pthread_cancel(ctx->event_thread_handle);
+        pthread_join(ctx->event_thread_handle, NULL);
+    }
+    if (ctx->event_sock) {
+        nl_socket_free(ctx->event_sock);
+    }
+}
+
+static void qca_wifi_hal_deinit(void)
+{
+    FILE *fp;
+    char buf[MAX_BUF_SIZE];
+    int reboot_detected = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d Deinitializing WiFi HAL Start", __func__, __LINE__);
+    // Check if the system is shutting down
+    fp = popen("systemctl is-system-running 2>/dev/null", "r");
+    if (fp) {
+        if (fgets(buf, sizeof(buf), fp)) {
+            wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d system state=%s", __func__, __LINE__, buf);
+            if (strstr(buf, "stopping")) {
+                wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d System is stopping", __func__, __LINE__);
+                reboot_detected = 1;
+            }
+        }
+        pclose(fp);
+    } else {
+        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d systemctl is-system-running failed", __func__, __LINE__);
+    }
+
+    if (reboot_detected) {
+        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d System reboot/shutdown detected - fast exit", __func__, __LINE__);
+        exit(0);
+    } else {
+        wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d Normal service stop - full cleanup", __func__, __LINE__);
+    }
+
+#if 0
+    // Stop the qca_nl_eloop_run_thread
+    eloop_terminate();
+#endif
+    // Remove vaps from hostapd
+    qca_deinit_vap_cleanup();
+
+    // Cleanup NL socket
+    if (qca_nl_drv_ctx.g_cfg80211_ctx != NULL) {
+        qca_destroy_nl80211(qca_nl_drv_ctx.g_cfg80211_ctx);
+        free(qca_nl_drv_ctx.g_cfg80211_ctx);
+        qca_nl_drv_ctx.g_cfg80211_ctx = NULL;
+    }
+
+#if 0
+    // Cleanup the reasources used by eloop lib
+    eloop_destroy();
+#endif
+    close(qca_nl_drv_ctx.qca_nl_sockfd);
+
+    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d Deinitializing WiFi HAL Done", __func__, __LINE__);
+    exit(0);
 }
 
 int wifi_init()
 {
     int apIndex = 0;
-    int radioIndex;
+    int radioIndex = 0;
     BOOL ssid_advertisement_enable;
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
@@ -10623,6 +11147,7 @@ int wifi_init()
     int ret = 0, len = 0, be_enabled = 0;
     char platform_name[MAX_BUF_SIZE] = {0};
     g_test++;
+    char setValue[MAX_BUF_SIZE] = {0};
 
     int count = 0, i ;
 
@@ -10636,6 +11161,7 @@ int wifi_init()
         }
     }
 
+#if 0
     if (qca_nl_drv_ctx.qca_nl_sockfd < 0) {
         wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d inside sockfd as %d \n", __func__,  __LINE__, qca_nl_drv_ctx.qca_nl_sockfd);
         if (qca_nl_driver_event_framework() == 0) {
@@ -10645,6 +11171,9 @@ int wifi_init()
             return -1;
         }
     }
+#endif
+    signal(SIGTERM, qca_wifi_hal_deinit);
+    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d Registered SIGTERM handler in HAL!", __func__, __LINE__);
 
     if (qca_GetModelName(platform_name) != RETURN_OK){
         wifi_hal_dbg_print(WIFI_HAL_ERR,"Error while fetching model name %s:%d\n", __func__, __LINE__);
@@ -10653,10 +11182,8 @@ int wifi_init()
 
     //In RDP476 has non 11be 2g so disabling 11BE mode
     if ((strncmp(platform_name, _PLATFORM_IPQ9574_AL06, strlen(_PLATFORM_IPQ9574_AL06)) == 0)){
-       snprintf(cmd, sizeof(cmd), "syscfg set wifi0-11BEenabled 0", radioIndex);
-       system(cmd);
-       snprintf(cmd, sizeof(cmd), "syscfg commit");
-       system(cmd);
+       snprintf(cmd, sizeof(cmd), "wifi0-11BEenabled", radioIndex);
+       qcconfig_set_param(cmd, "0");
     }
 
     ret = g_singleWiPhyEndata_t.initializeHandle_EN();
@@ -10668,16 +11195,17 @@ int wifi_init()
 
     for (radioIndex = 0; radioIndex < MAX_NUM_RADIOS; radioIndex ++)
     {
-        snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-ppe_vp", radioIndex);
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
+        snprintf(cmd, sizeof(cmd), "wifi%d-ppe_vp", radioIndex);
+        memset(buf, 0, sizeof(buf));
+        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
+	if ((ret != 0) && (strlen(buf) == 0))
         {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             return RETURN_ERR;
         }
 
         memset(ppe_vp_from_syscfg, 0 , sizeof(ppe_vp_from_syscfg));
-	    strlcpy(ppe_vp_from_syscfg, buf, strlen(buf));
+	strlcpy(ppe_vp_from_syscfg, buf, sizeof(ppe_vp_from_syscfg));
         // for 11be case, ppe_vp mode is set in qca_addMldLink
         if (!qca_Is11beEnabled(radioIndex)) {
             ret = qca_setDefaultPpeVpMode(radioIndex, ppe_vp_from_syscfg);
@@ -10724,14 +11252,13 @@ int wifi_init()
 
     for(i = 1; i <= 6 ; i++)
         {
-           snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",i);
-           _syscmd(cmd, buf, sizeof(buf));
-           count = atoi(buf);
+	    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",i);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
+            count = atoi(buf);
 
-           snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STAMax %d",i, count);
-           _syscmd(cmd, buf, sizeof(buf));
-           snprintf(cmd, sizeof(cmd), "syscfg commit");
-           _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAMax",i);
+            snprintf(setValue, sizeof(setValue), "%d", count);
+            qcconfig_set_param(cmd,setValue);
         }
 
     snprintf(cmd,sizeof(cmd),"rm -rf /tmp/temp_file.txt",
@@ -11209,6 +11736,7 @@ INT wifi_setApRtsThreshold(INT apIndex, unsigned int  threshold)
         char cmd[MAX_CMD_SIZE] = {0};
         char buf[MAX_BUF_SIZE] = {0};
         int ret = 0;
+	char value[MAX_BUF_SIZE] = {0};
 
         wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%u\n", __func__, __LINE__,
                         apIndex, threshold);
@@ -11229,18 +11757,11 @@ INT wifi_setApRtsThreshold(INT apIndex, unsigned int  threshold)
         }
 
         memset(cmd, 0, sizeof(cmd));
-        snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-he_rtsthrshld %u",
-                        AP_PREFIX, apIndex, threshold);
-
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
-        {
-                return RETURN_ERR;
-        }
-
-        ret = _syscmd("syscfg commit", buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
-        {
+        snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-he_rtsthrshld",AP_PREFIX, apIndex);
+        snprintf(value,sizeof(value), "%u", threshold);
+        ret = qcconfig_set_param(cmd, value);
+        if (ret != 0)
+	{
                 return RETURN_ERR;
         }
 
@@ -11259,6 +11780,7 @@ int wifi_setRadioTransmitPower(int radioIndex, unsigned long TransmitPower)
     int be_enabled;
     int link;
     ULONG currTransmitPower = 0;
+    char value[MAX_BUF_SIZE] = {0};
 
     radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
     apIndex = qca_getDefaultApIndex(radioIndex);
@@ -11266,8 +11788,8 @@ int wifi_setRadioTransmitPower(int radioIndex, unsigned long TransmitPower)
             return RETURN_ERR;
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.wifi%d.txpercent", radioIndex);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.txpercent", radioIndex);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     currTransmitPower = strtoul(buf, NULL, 10);
     if(currTransmitPower == TransmitPower)
     {
@@ -11337,18 +11859,16 @@ int wifi_setRadioTransmitPower(int radioIndex, unsigned long TransmitPower)
 
     memset(cmd, 0, sizeof(cmd));
     memset(buf, 0, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set g_max_pwr_%d %d", radioIndex, g_max_pwr);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "g_max_pwr_%d", radioIndex);
+    snprintf(value, sizeof(value), "%d", g_max_pwr);
+    qcconfig_set_param(cmd, value);
 
     memset(cmd, 0, sizeof(cmd));
     memset(buf, 0, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.wifi%d.txpercent %d", radioIndex, percentage);
-    _syscmd(cmd, buf, sizeof(buf));
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
-            return RETURN_ERR;
-    }
+    memset(value, 0, sizeof(value));
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.txpercent", radioIndex);
+    snprintf(value, sizeof(value), "%d", percentage);
+    qcconfig_set_param(cmd, value);
 
     wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
     return RETURN_OK;
@@ -11360,6 +11880,7 @@ int wifi_setRadioTransmitPower(int radioIndex, unsigned long TransmitPower)
 
 INT wifi_getApBeaconRate(INT apIndex, char *output_BeaconRate)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -11392,15 +11913,17 @@ INT wifi_getApBeaconRate(INT apIndex, char *output_BeaconRate)
 		return RETURN_ERR;
 	}
 	snprintf(output_BeaconRate, sizeof(output_BeaconRate), "%d", res);
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setApBeaconRate(INT apIndex, char *sBeaconRate)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
+	char value[MAX_BUF_SIZE] = {0};
 	int appliedBeaconRate;
 	int ret = 0;
     int link;
@@ -11439,27 +11962,65 @@ INT wifi_setApBeaconRate(INT apIndex, char *sBeaconRate)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-set_bcn_rate %d",
-			AP_PREFIX, apIndex, appliedBeaconRate);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-set_bcn_rate",AP_PREFIX, apIndex);
+	snprintf(value,sizeof(value), "%d", appliedBeaconRate);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
+static INT qca_beacon_rate_support(INT apIndex)
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    int curr_beacon_rate = -1, sys_beacon_rate = -1;
+    char currBeaconRateStr[MAX_BUF_SIZE] = {0};
+    char syscfgBeaconRateStr[MAX_BUF_SIZE] = {0};
+    int ret;
+
+    if(!isValidAPIndex(apIndex))
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s Invalid AP Index value \n",__func__);
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-set_bcn_rate",AP_PREFIX, apIndex);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s failed", __func__, __LINE__, cmd);
+        return RETURN_ERR;
+    }
+    sys_beacon_rate = atoi(buf);
+    snprintf(syscfgBeaconRateStr, sizeof(syscfgBeaconRateStr), "%d", sys_beacon_rate);
+
+    if(wifi_getApBeaconRate(apIndex, currBeaconRateStr) != RETURN_OK)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s Error getting the BeaconInterval for vap:%s\n",__func__, apIndex);
+        return RETURN_ERR;
+    }
+    curr_beacon_rate = atoi(currBeaconRateStr);
+
+    wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d ath: %d; curr_beacon_rate: %d ; sys_beacon_rate: %d",
+        __func__, __LINE__, apIndex, curr_beacon_rate, sys_beacon_rate);
+
+    if (sys_beacon_rate != curr_beacon_rate) {
+        if ( RETURN_OK != wifi_setApBeaconRate(apIndex, syscfgBeaconRateStr) ) {
+            wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d wifi_setApBeaconRate returned error",
+                __func__, __LINE__);
+        }
+    }
+
+    return RETURN_OK;
+}
+
 int wifi_getRadioAMSDUEnable(int radioIndex, BOOL *output_bool)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int apIndex = 0;
@@ -11488,17 +12049,19 @@ int wifi_getRadioAMSDUEnable(int radioIndex, BOOL *output_bool)
 	}
 
 	*output_bool = get_amsdu;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioAMSDUEnable(INT radioIndex, BOOL amsduEnable)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
     int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ENABLE_AMSDU;
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__, radioIndex, amsduEnable);
 
@@ -11518,25 +12081,22 @@ INT wifi_setRadioAMSDUEnable(INT radioIndex, BOOL amsduEnable)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg set nl80211-radio-%s%d-enable_amsdu %d", RADIO_PREFIX, radioIndex, amsduEnable);
+    snprintf(cmd, sizeof(cmd), "nl80211-radio-%s%d-enable_amsdu", RADIO_PREFIX, radioIndex);
+    snprintf(value,sizeof(value), "%d", amsduEnable);
 
-    ret = _syscmd(cmd, buf, sizeof(buf));
-
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
+    {
         return RETURN_ERR;
     }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
-        return RETURN_ERR;
-    }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
     return RETURN_OK;
 }
 
 int wifi_getApManagementFramePowerControl(int apIndex, int *output_dBm)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -11573,13 +12133,14 @@ int wifi_getApManagementFramePowerControl(int apIndex, int *output_dBm)
 		return RETURN_ERR;
 	}
 	*output_dBm =  res;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setApManagementFramePowerControl(INT apIndex, INT dBm)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -11588,6 +12149,7 @@ INT wifi_setApManagementFramePowerControl(INT apIndex, INT dBm)
         int val[3];
         val[1] = fstype;
         val[0] = dBm;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
 			apIndex,dBm);
@@ -11615,74 +12177,17 @@ INT wifi_setApManagementFramePowerControl(INT apIndex, INT dBm)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-s_txpow_mgmt-0x80"
-			"%d", AP_PREFIX, apIndex, dBm);
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-s_txpow_mgmt-0x80", AP_PREFIX, apIndex);
+	snprintf(value,sizeof(value), "%d", dBm);
 
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
-}
-
-INT wifi_setApMacAddressControlMode(INT apIndex, INT filterMode)
-{
-    int ret = -1;
-    char ifname[IFNAMSIZ] = {0};
-    int qcafilterMode = -1;
-    int link = -1;
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d",__func__, __LINE__,
-        apIndex,filterMode);
-    if (!isValidAPIndex(apIndex)) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-    ret = qca_GetCfg80211InterfaceName(apIndex, ifname);
-    if(ret == RETURN_ERR) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error getting ifname for ap %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-    switch (filterMode) {
-        case 0:
-            // Suspend ACL
-            qcafilterMode = 0;
-            break;
-        case 1:
-            // Whitelist
-            qcafilterMode = 1;
-            break;
-        case 2:
-            // Blacklist
-            qcafilterMode = 2;
-            break;
-        default:
-            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid MAC ACL mode %d:%d", __func__,
-                __LINE__,  apIndex, filterMode);
-            return RETURN_ERR;
-    }
-    link = qca_GetMldLink(apIndex);
-    if (ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, ifname,
-        link, IEEE80211_PARAM_MACCMD, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
-        QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &qcafilterMode, sizeof(qcafilterMode)) < 0) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d setting ACL mode failed %d:%d", __func__,
-            __LINE__,  apIndex, filterMode);
-        return RETURN_ERR;
-    }
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d", __func__, __LINE__);
-    return RETURN_OK;
 }
 
 int wifi_setApWpsEnrolleePin(int apIndex, char *pin)
@@ -11814,8 +12319,8 @@ INT wifi_getRadioTransmitPower(INT radioIndex, ULONG *output_ulong)
     memset(cmd, 0, sizeof(cmd));
     memset(buf, 0, sizeof(buf));
 
-    snprintf(cmd,sizeof(cmd),"syscfg get g_max_pwr_%d",radioIndex);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd,sizeof(cmd),"g_max_pwr_%d",radioIndex);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     g_max_pwr = atoi(buf);
 
     current_power = g_max_pwr - txpower;
@@ -11849,10 +12354,12 @@ void getRadioType(int radioIndex, char *radio)
        strlcpy(radio, "5G", sizeof(radio));
     }
 
+#if (MAX_NUM_RADIOS == 3)
     else if(radioIndex == wifi_radios.index_6g)
     {
        strlcpy(radio, "6G", sizeof(radio));
     }
+#endif
 }
 
 int wifi_getRadioPercentageTransmitPower(int radioIndex,
@@ -12056,11 +12563,13 @@ INT wifi_setApVlanID(INT apIndex, INT vlanId)
 
 INT wifi_setRadioAutoBlockAckEnable (INT radioIndex, BOOL enable)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
     int apIndex = 0;
     int link;
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
                        radioIndex,enable);
@@ -12096,21 +12605,22 @@ QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI
         return RETURN_ERR;
     }
 
-    snprintf(cmd,sizeof(cmd),"syscfg set nl80211-vap-%s-setaddbaoper %d", buf, enable);
+    snprintf(cmd,sizeof(cmd),"nl80211-vap-%s-setaddbaoper", buf);
+    snprintf(value,sizeof(value), "%d", enable);
 
-    memset(buf, 0, sizeof(buf));
-
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
+    {
         return RETURN_ERR;
     }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
 
 int wifi_getRadioStatsEnable (int radioIndex, unsigned char *output_enable)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int stats_enable = 0;
@@ -12140,13 +12650,14 @@ int wifi_getRadioStatsEnable (int radioIndex, unsigned char *output_enable)
 
 	*output_enable =  stats_enable;
 	wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d get value : %d success \n", __func__,  __LINE__, stats_enable);
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioObssCoexistenceEnable(INT apIndex, BOOL enable)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -12154,6 +12665,7 @@ INT wifi_setRadioObssCoexistenceEnable(INT apIndex, BOOL enable)
 	char output[10] = {0};
     int link;
 	bool disablecoext = !enable;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n", __func__, __LINE__, apIndex, disablecoext);
 	snprintf(conf_file, sizeof(conf_file), "%s%d.conf",HOSTAPD_AP_CONF, apIndex);
@@ -12181,28 +12693,28 @@ INT wifi_setRadioObssCoexistenceEnable(INT apIndex, BOOL enable)
 		}
 
 		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-disablecoext %d", AP_PREFIX, apIndex, disablecoext);
+		snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-disablecoext", AP_PREFIX, apIndex);
+		snprintf(value,sizeof(value), "%d", disablecoext);
 
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
-			return RETURN_ERR;
-		}
-
-		ret = _syscmd("syscfg commit", buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		ret = qcconfig_set_param(cmd, value);
+		if (ret != 0)
+		{
 			return RETURN_ERR;
 		}
 	}
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioCtsProtectionEnable(INT apIndex,BOOL enable)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
     int link;
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
                        apIndex,enable);
@@ -12229,20 +12741,14 @@ QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI
     }
 
     memset(buf, 0, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-protmode %d", AP_PREFIX, apIndex, enable);
-
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-protmode", AP_PREFIX, apIndex);
+    snprintf(value,sizeof(value),"%d",enable);
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
     {
         return RETURN_ERR;
     }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -12369,11 +12875,13 @@ int wifi_setApScanFilter(int apIndex, int mode, char *essid)
 
 INT wifi_setClientDetailedStatisticsEnable(INT radioIndex, BOOL enable)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int apIndex;
     int ret = 0;
     int link;
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__, radioIndex, enable);
 
@@ -12400,19 +12908,15 @@ INT wifi_setClientDetailedStatisticsEnable(INT radioIndex, BOOL enable)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-enable_ol_stats %d", AP_PREFIX, apIndex, enable);
+    snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-enable_ol_stats", AP_PREFIX, apIndex);
+    snprintf(value,sizeof(value),"%d",enable);
+    ret = qcconfig_set_param(cmd, value);
 
-    ret = _syscmd(cmd, buf, sizeof(buf));
-
-    if ((ret != 0) && (strlen(buf) == 0)) {
-        return RETURN_ERR;
+    if (ret != 0)
+    {
+	return RETURN_ERR;
     }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
-        return RETURN_ERR;
-    }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -12422,8 +12926,9 @@ int wifi_resetApVlanCfg(int apIndex)
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     char vlan_name[MAX_BUF_SIZE] = {0};
-    int  ret, vlan_name_len, vlan_id;
+    int  ret, vlan_name_len, vlan_id = -1;
     FILE *fp;
+    char *vlan_id_str = NULL;
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,
                        apIndex);
@@ -12457,15 +12962,23 @@ int wifi_resetApVlanCfg(int apIndex)
             fclose(fp);
             return RETURN_ERR;
         }
-	vlan_id = atoi(strstr(vlan_name, ".") + 1);
-        memset(cmd, 0, sizeof(cmd));
-        snprintf(cmd,sizeof(cmd), "vconfig add %s%d %d",
-                 AP_PREFIX, apIndex, vlan_id);
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
+        vlan_id_str = strstr(vlan_name, ".");
+        if(vlan_id_str != NULL)
         {
-             fclose(fp);
-             return RETURN_ERR;
+            vlan_id = atoi(vlan_id_str + 1);
+            memset(cmd, 0, sizeof(cmd));
+            snprintf(cmd,sizeof(cmd), "vconfig add %s%d %d",
+                AP_PREFIX, apIndex, vlan_id);
+            ret = _syscmd(cmd, buf, sizeof(buf));
+            if ((ret != 0) && (strlen(buf) == 0))
+            {
+                fclose(fp);
+                return RETURN_ERR;
+            }
+        }
+        else
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"vlan_id_str is NULL %s:%d",__func__, __LINE__);
         }
     }
     fclose(fp);
@@ -12475,9 +12988,10 @@ int wifi_resetApVlanCfg(int apIndex)
 
 INT wifi_getApRtsThresholdSupported(INT apIndex, BOOL *output_bool)
 {
+#if 0
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
-    int rts_threshold;
+    int rts_threshold = 0;
     int link;
 
     wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d:%d\n", __func__, __LINE__, apIndex);
@@ -12512,13 +13026,14 @@ INT wifi_getApRtsThresholdSupported(INT apIndex, BOOL *output_bool)
     }
     else
         *output_bool = 1;
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
     return RETURN_OK;
 }
 
 int wifi_getDownStreamGroupAddress(int apIndex, BOOL *disabled)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
@@ -12554,7 +13069,7 @@ int wifi_getDownStreamGroupAddress(int apIndex, BOOL *disabled)
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d Success command output : %d\n",__func__, __LINE__, i);
 
     *disabled = i;
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -12565,11 +13080,13 @@ int wifi_getDownStreamGroupAddress(int apIndex, BOOL *disabled)
 
 INT wifi_setRadioDfsEnable(INT radioIndex, BOOL enabled)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	char CountryCode[MAX_BUF_SIZE] = {0};
 	int param_bdfslist = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_DISABLE_DFS;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
 			radioIndex,enabled);
@@ -12593,17 +13110,10 @@ INT wifi_setRadioDfsEnable(INT radioIndex, BOOL enabled)
 		return RETURN_ERR;
 	}
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-radio-%s%d-blockdfslist %d",
-			RADIO_PREFIX, radioIndex, enabled);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-radio-%s%d-blockdfslist",RADIO_PREFIX, radioIndex);
+	snprintf(value,sizeof(value),"%d",enabled);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
@@ -12625,7 +13135,7 @@ INT wifi_setRadioDfsEnable(INT radioIndex, BOOL enabled)
 	{
 		return RETURN_ERR;
 	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -12636,6 +13146,7 @@ int wifi_setRadioFragmentationThreshold(int apIndex, unsigned int threshold)
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0, be_enabled = 0, radioIndex = 0;
     int def_apIndex = 0, mode = 0;
+    char value[MAX_CMD_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%u\n",__func__, __LINE__,
                        apIndex,threshold);
@@ -12654,12 +13165,15 @@ int wifi_setRadioFragmentationThreshold(int apIndex, unsigned int threshold)
         return RETURN_ERR;
     }
     else {
+#if (MAX_NUM_RADIOS == 3)
         if(wifi_radios.radio_6g_enabled){
             wifi_hal_dbg_print(WIFI_HAL_ERR,"%s 6GHz is enabled and always operates in HT modes\n",__func__);
             return RETURN_ERR;
         }
         else if(wifi_radios.radio_2g_enabled){
-
+#else
+        if(wifi_radios.radio_2g_enabled){
+#endif
             def_apIndex = qca_getDefaultApIndex(wifi_radios.radio_2g_enabled);
 
             snprintf(cmd,sizeof(cmd),"cfg80211tool %s%d get_mode | cut -d \":\" -f2", AP_PREFIX, def_apIndex);
@@ -12717,16 +13231,11 @@ int wifi_setRadioFragmentationThreshold(int apIndex, unsigned int threshold)
         }
 
         memset(cmd, 0, sizeof(cmd));
-        snprintf(cmd, sizeof(cmd), "syscfg set mld-phy0-frag %u", threshold);
 
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
-        {
-            return RETURN_ERR;
-        }
-
-        ret = _syscmd("syscfg commit", buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "mld-phy0-frag");
+        snprintf(value,sizeof(value),"%u",threshold);
+        ret = qcconfig_set_param(cmd, value);
+        if (ret != 0)
         {
             return RETURN_ERR;
         }
@@ -12738,11 +13247,13 @@ int wifi_setRadioFragmentationThreshold(int apIndex, unsigned int threshold)
 
 INT wifi_setRadioSTBCEnable(INT radioIndex, BOOL STBC_Enable)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int apIndex = 0;
     int link;
+        char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
 			radioIndex,STBC_Enable);
@@ -12785,36 +13296,32 @@ INT wifi_setRadioSTBCEnable(INT radioIndex, BOOL STBC_Enable)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-tx_stbc %d",
-			AP_PREFIX, apIndex, STBC_Enable);
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-tx_stbc", AP_PREFIX, apIndex);
 
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(value,sizeof(value),"%d",STBC_Enable);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-rx_stbc %d",
-			AP_PREFIX, apIndex, STBC_Enable);
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-rx_stbc", AP_PREFIX, apIndex);
 
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(value,sizeof(value),"%d",STBC_Enable);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_getRadioBandUtilization(INT radioIndex, INT *output_percentage)
 {
+#if 0
 	char cmd[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int apIndex = 0;
@@ -12857,7 +13364,7 @@ INT wifi_getRadioBandUtilization(INT radioIndex, INT *output_percentage)
 		return RETURN_ERR;
 	}
 	*output_percentage = g_radio_util;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -12866,6 +13373,7 @@ INT wifi_getRadioBandUtilization(INT radioIndex, INT *output_percentage)
 int wifi_getRadioReverseDirectionGrantSupported(int radioIndex,
                                                 BOOL *output_bool)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	int ret = 0;
 	int apIndex = 0;
@@ -12912,13 +13420,14 @@ int wifi_getRadioReverseDirectionGrantSupported(int radioIndex,
 	wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d value: %d success \n", __func__, __LINE__, g_rev);
 
 	*output_bool = g_rev;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_getRadioMCS(INT radioIndex, INT *output_int)
 {
+#if 0
 	char cmd[MAX_BUF_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -13003,18 +13512,20 @@ INT wifi_getRadioMCS(INT radioIndex, INT *output_int)
 	}
 
 	*output_int = g_radio_mcs;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioMCS(INT radioIndex, INT MCS)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int apIndex = 0;
     int ret = 0; int mode = 0;
     int link;
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__, radioIndex, MCS);
 
@@ -13062,7 +13573,8 @@ INT wifi_setRadioMCS(INT radioIndex, INT MCS)
 			return RETURN_ERR;
 		}
 		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd,sizeof(cmd),"syscfg set nl80211-vap-%s%d-he_mcs %d",AP_PREFIX,apIndex,MCS);
+		snprintf(cmd,sizeof(cmd),"nl80211-vap-%s%d-he_mcs",AP_PREFIX,apIndex);
+		snprintf(value,sizeof(value),"%d",MCS);
     }
     else if ( mode <= QCA_HAL_IEEE80211_PHYMODE_11BEA_EHT320 && mode >= QCA_HAL_IEEE80211_PHYMODE_11BEG_EHT20 ) {
 
@@ -13073,7 +13585,8 @@ INT wifi_setRadioMCS(INT radioIndex, INT MCS)
 			return RETURN_ERR;
 		}
 		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd,sizeof(cmd),"syscfg set nl80211-vap-%s%d-eht_mcs %d",AP_PREFIX,apIndex,MCS);
+		snprintf(cmd,sizeof(cmd),"nl80211-vap-%s%d-eht_mcs",AP_PREFIX,apIndex);
+		snprintf(value,sizeof(value),"%d",MCS);
     }
     else if ( mode <=QCA_HAL_IEEE80211_PHYMODE_11AC_VHT80_80 && mode >= QCA_HAL_IEEE80211_PHYMODE_11AC_VHT20 ) {
 
@@ -13084,31 +13597,28 @@ INT wifi_setRadioMCS(INT radioIndex, INT MCS)
                         return RETURN_ERR;
                 }
 		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd,sizeof(cmd),"syscfg set nl80211-vap-%s%d-vht_mcs %d",AP_PREFIX,apIndex,MCS);
+		snprintf(cmd,sizeof(cmd),"nl80211-vap-%s%d-vht_mcs",AP_PREFIX,apIndex);
+		snprintf(value,sizeof(value),"%d",MCS);
    }
 
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
     {
         return RETURN_ERR;
     }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
 
 INT wifi_setRadioStatsEnable(INT radioIndex, BOOL enable)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int param = OL_SPECIAL_PARAM_SHIFT | OL_SPECIAL_PARAM_ENABLE_OL_STATS;
+        char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
 			radioIndex,enable);
@@ -13126,21 +13636,14 @@ INT wifi_setRadioStatsEnable(INT radioIndex, BOOL enable)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd),"syscfg set nl80211-radio-%s%d-enable_ol_stats %d",
-			RADIO_PREFIX, radioIndex, enable);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd,sizeof(cmd),"nl80211-radio-%s%d-enable_ol_stats",RADIO_PREFIX, radioIndex);
+	snprintf(value,sizeof(value),"%d",enable);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -13281,18 +13784,38 @@ void
 wifi_apDisassociatedDevice_callback_register(wifi_apDisassociatedDevice_callback
                                              callback_proc)
 {
+    qca_wifi_driver_sta_events_t *pQcaDrvStaEvents = &qca_nl_drv_ctx.qca_driver_events.sta_ev;
+
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
-    qca_nl_drv_ctx.qca_driver_events.sta_ev.disassociated_cb = callback_proc;
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Exiting %s:%d\n",__func__, __LINE__);
+    if (pQcaDrvStaEvents->disassoc_cb_cnt >= MAX_WIFI_CLIENT_CALLBACK_COUNT) {
+        wifi_hal_dbg_print (WIFI_HAL_ERR,"%s:%d Max callbacks Registered: %d",
+            __func__, __LINE__, pQcaDrvStaEvents->disassoc_cb_cnt);
+        return;
+    }
+    pQcaDrvStaEvents->disassociated_cb[pQcaDrvStaEvents->disassoc_cb_cnt++] = callback_proc;
+    wifi_hal_dbg_print (WIFI_HAL_INFO,"%s:%d Registered %d callbacks",
+        __func__, __LINE__, pQcaDrvStaEvents->disassoc_cb_cnt);
+
+    return;
 }
 
 void
 wifi_newApAssociatedDevice_callback_register(wifi_newApAssociatedDevice_callback
                                              callback_proc)
 {
+    qca_wifi_driver_sta_events_t *pQcaDrvStaEvents = &qca_nl_drv_ctx.qca_driver_events.sta_ev;
+
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__,__LINE__);
-    qca_nl_drv_ctx.qca_driver_events.sta_ev.newapassociated_cb = callback_proc;
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Exiting %s:%d\n",__func__,__LINE__);
+    if (pQcaDrvStaEvents->assoc_cb_cnt >= MAX_WIFI_CLIENT_CALLBACK_COUNT) {
+        wifi_hal_dbg_print (WIFI_HAL_ERR,"%s:%d Max callbacks Registered: %d",
+            __func__, __LINE__, pQcaDrvStaEvents->assoc_cb_cnt);
+        return;
+    }
+    pQcaDrvStaEvents->newapassociated_cb[pQcaDrvStaEvents->assoc_cb_cnt++] = callback_proc;
+    wifi_hal_dbg_print (WIFI_HAL_INFO,"%s:%d Registered %d callbacks",
+        __func__, __LINE__, pQcaDrvStaEvents->assoc_cb_cnt);
+
+    return;
 }
 
 int wifi_getRadioResetCount(int radioIndex, unsigned long *output_int)
@@ -13318,9 +13841,8 @@ int wifi_getRadioResetCount(int radioIndex, unsigned long *output_int)
 
     apIndex = qca_getDefaultApIndex(radioIndex);
 
-    snprintf(conf_file,sizeof(conf_file),"syscfg get radio_reset_count %s%d",
-             AP_PREFIX,apIndex);
-    _syscmd(conf_file, buf, sizeof(buf));
+    snprintf(conf_file,sizeof(conf_file),"radio_reset_count %s%d",AP_PREFIX,apIndex);
+    qcconfig_get_param(conf_file, buf, sizeof(buf));
     *output_int = atoi(buf);
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
@@ -13405,6 +13927,7 @@ INT wifi_kickApAclAssociatedDevices(INT apIndex, BOOL enable)
 
 int wifi_kickApAssociatedDevice(int apIndex, char *client_mac)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -13446,6 +13969,7 @@ int wifi_kickApAssociatedDevice(int apIndex, char *client_mac)
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"Inside %s:%d send error\n",__func__, __LINE__);
 		return RETURN_ERR;
 	}
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -13493,7 +14017,7 @@ int wifi_sendActionFrame (int apIndex, mac_address_t sta,unsigned int frequency,
 int qca_getDefaultRadioIndex(int apIndex)
 {
     qca_getRadiosIndex();
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
     if((apIndex >=PRI_6G && apIndex <= MAX_6G_VAP_IDX) || (apIndex >= MIN_6G_ADD_VAP_IDX && apIndex <= MAX_6G_ADD_VAP_IDX)
                     || (apIndex == MAX_ADDITIONAL_VAP_IDX))
     {
@@ -13550,11 +14074,10 @@ INT wifi_getRadioAutoBlockAckEnable(INT radioIndex,  BOOL *output_bool)
 		return RETURN_ERR;
 	}
 
-	snprintf(cmd,sizeof(cmd),"syscfg get nl80211-vap-%s-setaddbaoper",buf);
+	snprintf(cmd,sizeof(cmd),"nl80211-vap-%s-setaddbaoper", buf);
+	memset(buf, 0, sizeof(buf));
+	ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 
-	memset(buf,0,sizeof(buf));
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
 	if ((ret != 0) && (strlen(buf) == 0))
 	{
 		return RETURN_ERR;
@@ -13682,6 +14205,7 @@ int wifi_setRadioAutoChannel (int radioIndex, int channel)
         }
     }
 
+#if (MAX_NUM_RADIOS == 3)
     if (radioIndex == wifi_radios.index_6g)
     {
         be_enabled = qca_Is11beEnabled(radioIndex);
@@ -13728,6 +14252,7 @@ int wifi_setRadioAutoChannel (int radioIndex, int channel)
             }
         }
     }
+#endif
 
     if(system("pidof multiap_controller"))
     {
@@ -13761,27 +14286,28 @@ int wifi_setRadioAutoChannelEnable (int radioIndex, unsigned char enable)
 		global_acs_syscfg_enable =1;
 		if(global_6g_acs_flag || global_5g_acs_flag || global_2g_acs_flag)
 		{
-			if ((radioIndex == RDK_6G_RADIO)&&(global_6g_acs_flag == 1))
+			if ((radioIndex ==RDK_2G_RADIO)&&(global_2g_acs_flag == 1))
 			{
 				wifi_setRadioAutoChannel(radioIndex, channel_no);
-				snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode %d",RADIO_PREFIX , radioIndex,1);
-				global_6g_acs_flag = 0;
+				snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode",RADIO_PREFIX , radioIndex);
+				global_2g_acs_flag = 0;
 			}
 			else if((radioIndex == RDK_5G_RADIO)&&(global_5g_acs_flag == 1))
 			{
 				wifi_setRadioAutoChannel(radioIndex, channel_no);
-				snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode %d",RADIO_PREFIX , radioIndex,1);
+				snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode",RADIO_PREFIX , radioIndex);
 				global_5g_acs_flag = 0;
 			}
-			else if((radioIndex ==RDK_2G_RADIO)&&(global_2g_acs_flag == 1))
+#if (MAX_NUM_RADIOS == 3)
+			if ((radioIndex == RDK_6G_RADIO)&&(global_6g_acs_flag == 1))
 			{
 				wifi_setRadioAutoChannel(radioIndex, channel_no);
-				snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode %d",RADIO_PREFIX , radioIndex,1);
-				global_2g_acs_flag = 0;
+				snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode",RADIO_PREFIX , radioIndex);
+				global_6g_acs_flag = 0;
 			}
+#endif
 		}
-		_syscmd(cmd, buf, sizeof(buf));
-		_syscmd("syscfg commit", buf, sizeof(buf));
+		qcconfig_set_param(cmd, "1");
 	}
 	else
 	{
@@ -13789,23 +14315,24 @@ int wifi_setRadioAutoChannelEnable (int radioIndex, unsigned char enable)
 		if(radioIndex == RDK_2G_RADIO)
 		{
 			//      channel_no = 1; /* default channel for 2.4G Radio */
-			snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode %d",RADIO_PREFIX,radioIndex,0);
+			snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode",RADIO_PREFIX,radioIndex);
 			global_2g_acs_flag = 1;
 		}
 		else if(radioIndex == RDK_5G_RADIO)
 		{
 			//      channel_no = 36; /* default channel for 5G Radio */
-			snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode %d",RADIO_PREFIX,radioIndex,0);
+			snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode",RADIO_PREFIX,radioIndex);
 			global_5g_acs_flag = 1;
 		}
+#if (MAX_NUM_RADIOS == 3)
 		else if(radioIndex == RDK_6G_RADIO)
 		{
 			//      channel_no = 65; /* default channel for 6G Radio */
-			snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode %d",RADIO_PREFIX,radioIndex,0);
+			snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode",RADIO_PREFIX,radioIndex);
 			global_6g_acs_flag = 1;
 		}
-		_syscmd(cmd, buf, sizeof(buf));
-		_syscmd("syscfg commit", buf, sizeof(buf));
+#endif
+		qcconfig_set_param(cmd, "0");
 	}
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
@@ -13813,6 +14340,7 @@ int wifi_setRadioAutoChannelEnable (int radioIndex, unsigned char enable)
 
 int wifi_setRadioOperatingChannelBandwidth(int radioIndex, char *bandwidth)
 {
+#if 0
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d Bandwidth: %s\n",__func__, __LINE__, bandwidth);
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
@@ -13914,6 +14442,7 @@ int wifi_setRadioOperatingChannelBandwidth(int radioIndex, char *bandwidth)
 		//return RETURN_ERR;
 	}
 */
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -13931,6 +14460,9 @@ int wifi_setApSecurityReset(int apIndex)
     struct hostapd_params list[6];
     int count =0;
     int ret = 0;
+    int be_enabled = 0, def_mld_index = 0, mld_index = 0;
+    char idx[10] = {0};
+    FILE *fp = NULL;
     char saepass[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d\n",__func__, __LINE__,
@@ -13945,10 +14477,34 @@ int wifi_setApSecurityReset(int apIndex)
     int radioIndex = 0;
     wifi_getApRadioIndex(apIndex, &radioIndex);
 
-    snprintf(conf_file,sizeof(conf_file),"%s%d.conf",DEFAULT_HOSTAPD_AP_CONF,
-             apIndex);
-    ret = qca_FileParamRead(conf_file, "wpa", buf, sizeof(buf));
+    be_enabled = qca_Is11beEnabled(radioIndex);
 
+    if(be_enabled)
+    {
+        snprintf(cmd, sizeof(cmd), "ls %s | grep _%d.conf", DEFAULT_HOSTAP_MLD_CONF_FILE, apIndex);
+        fp = popen(cmd, "r");
+        if(fp == NULL)
+        {
+            return RETURN_ERR;
+        }
+
+        while(fgets(conf_file, sizeof(conf_file),fp))
+        {
+            conf_file[strcspn(conf_file, "\n")] = '\0';
+            sscanf(conf_file, "/usr/ccsp/wifi/hostapd-mld%[^_]_%*s", idx);
+            def_mld_index = atoi(idx);
+        }
+        pclose(fp);
+        if(strlen(idx) == 0)
+            return RETURN_ERR;
+
+    }
+    else {
+        snprintf(conf_file,sizeof(conf_file),"%s%d.conf",DEFAULT_HOSTAPD_AP_CONF,
+             apIndex);
+    }
+
+    ret = qca_FileParamRead(conf_file, "wpa", buf, sizeof(buf));
     if(ret == RETURN_ERR)
     {
         return RETURN_ERR;
@@ -13971,10 +14527,7 @@ int wifi_setApSecurityReset(int apIndex)
         _syscmd(cmd, buf, sizeof(buf));
     }
 
-    snprintf(conf_file,sizeof(conf_file),"%s%d.conf",DEFAULT_HOSTAPD_AP_CONF,
-             apIndex);
     ret = qca_FileParamRead(conf_file, "wpa_key_mgmt", wpakey, sizeof(wpakey));
-
     if(ret == RETURN_ERR)
     {
         return RETURN_ERR;
@@ -13997,8 +14550,6 @@ int wifi_setApSecurityReset(int apIndex)
         _syscmd(cmd, wpakey, sizeof(wpakey));
     }
 
-    snprintf(conf_file,sizeof(conf_file),"%s%d.conf",DEFAULT_HOSTAPD_AP_CONF,
-             apIndex);
     ret = qca_FileParamRead(conf_file, "wpa_passphrase",wpapass,sizeof(wpapass));
     if(ret == RETURN_ERR)
     {
@@ -14007,6 +14558,7 @@ int wifi_setApSecurityReset(int apIndex)
 
     if(strlen(wpapass) > 0)
     {
+#if (MAX_NUM_RADIOS == 3)
        if( radioIndex == wifi_radios.index_6g)
        {
            list[count].name = "sae_password";
@@ -14014,6 +14566,7 @@ int wifi_setApSecurityReset(int apIndex)
            count++;
        }
        else
+#endif
        {
            list[count].name = "wpa_passphrase";
            list[count].value = wpapass;
@@ -14050,10 +14603,7 @@ int wifi_setApSecurityReset(int apIndex)
 	    _syscmd(cmd, saepass, sizeof(saepass));
     }
 
-    snprintf(conf_file, sizeof(conf_file), "%s%d.conf", DEFAULT_HOSTAPD_AP_CONF,
-             apIndex);
     ret = qca_FileParamRead(conf_file, "wpa_pairwise",wpapair,sizeof(wpapair));
-
     if(ret == RETURN_ERR)
     {
         return RETURN_ERR;
@@ -14076,8 +14626,6 @@ int wifi_setApSecurityReset(int apIndex)
         _syscmd(cmd, wpapair, sizeof(wpapair));
     }
 
-    snprintf(conf_file, sizeof(conf_file), "%s%d.conf", DEFAULT_HOSTAPD_AP_CONF,
-		    apIndex);
     ret = qca_FileParamRead(conf_file, "rsn_pairwise",rsnpair,sizeof(rsnpair));
 
     if(ret == RETURN_ERR)
@@ -14102,6 +14650,17 @@ int wifi_setApSecurityReset(int apIndex)
 	    snprintf(cmd, sizeof(cmd), "sed -i '/rsn_pairwise/d' %s",conf_file);
 	    _syscmd(cmd, rsnpair, sizeof(rsnpair));
     }
+
+    if(be_enabled)
+    {
+        if (qca_GetMldIndex(apIndex, &mld_index) == RETURN_OK)
+            snprintf(conf_file, sizeof(conf_file), "%s-mld%d_%d.conf", DEFAULT_HOSTAPD_AP_CONF, mld_index, apIndex);
+    }
+    else {
+        snprintf(conf_file, sizeof(conf_file), "%s%d.conf", DEFAULT_HOSTAPD_AP_CONF,
+            apIndex);
+    }
+
     ret = qca_GetHostapdConfName(apIndex, conf_file);
     if(ret == RETURN_ERR)
     {
@@ -14129,7 +14688,7 @@ int wifi_setApSecurityReset(int apIndex)
     	}
     }
 
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
     if (radioIndex == wifi_radios.index_6g)      //6G iterate all VAPs and reload
     {
 	    for (int j = 0; j<MAX_6G_INTERFACES; j++)
@@ -14209,131 +14768,6 @@ int qca_MacFilter_DeleteMAC(const char* filename,  char* macAdress)
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
-}
-
-int wifi_delApAclDevice(int apIndex, char *DeviceMacAddress)
-{
-    int ret = 0;
-    char interface_name[IFNAMSIZ] = {0};
-    uint8_t macaddr[MACADDRESS_SIZE] = {0};
-    int link = -1;
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%s",__func__, __LINE__,
-                       apIndex,DeviceMacAddress);
-
-    if (DeviceMacAddress == NULL) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d MAC is NULL", __func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    if (!isValidAPIndex(apIndex)) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-
-    if (sscanf(DeviceMacAddress, "%02X:%02X:%02X:%02X:%02X:%02X",&macaddr[0], &macaddr[1],
-        &macaddr[2],&macaddr[3], &macaddr[4], &macaddr[5]) != 6) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid MAC address: %s", __func__,
-            __LINE__, DeviceMacAddress);
-        return RETURN_ERR;
-    }
-
-    ret = qca_GetCfg80211InterfaceName(apIndex, interface_name);
-    if(ret == RETURN_ERR) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d error getting ifname", __func__,
-            __LINE__);
-        return RETURN_ERR;
-    }
-
-    link = qca_GetMldLink(apIndex);
-
-    if (ret = (send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx,
-        interface_name, link, 0, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
-        QCA_NL80211_VENDORSUBCMD_DELMAC, &macaddr, MACADDRESS_SIZE)) < 0) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error adding mac to ACL",
-            __func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
-    return RETURN_OK;
-}
-
-int wifi_delApAclDevices(int apIndex)
-{
-    int ret = -1;
-    char ifname[IFNAMSIZ] = {0};
-    int filterModeClear = 3; // For clearing the ACL
-    int link = -1;
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d",__func__, __LINE__, apIndex);
-
-    if (!isValidAPIndex(apIndex)) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-
-    ret = qca_GetCfg80211InterfaceName(apIndex, ifname);
-    if(ret == RETURN_ERR) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error getting ifname for ap %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-
-    link = qca_GetMldLink(apIndex);
-
-    if (ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, ifname,
-        link, IEEE80211_PARAM_MACCMD, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
-        QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &filterModeClear, sizeof(filterModeClear)) < 0) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Clearing ACL failed %d", __func__,
-            __LINE__,  apIndex);
-        return RETURN_ERR;
-    }
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d", __func__, __LINE__);
-    return RETURN_OK;
-}
-
-int wifi_getApAclDeviceNum(int apIndex, unsigned int *output_uint)
-{
-    int ret = 0;
-    char *macArray = NULL;
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d: Apindex:%d",__func__, __LINE__,
-        apIndex);
-
-    if (!output_uint) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d out buf is NULL",__func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    macArray = (char *)malloc(MAX_ACL_DEVICES * MACSTR_SIZE);
-    if (!macArray) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Memory allocation failed %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-    memset(macArray, 0, MAX_ACL_DEVICES * MACSTR_SIZE);
-
-    if ( wifi_getApAclDevices(apIndex, macArray,
-        MAX_ACL_DEVICES * MACSTR_SIZE) == RETURN_ERR ) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d wifi_getApAclDevices Failed %d",
-            __func__, __LINE__, apIndex);
-        free(macArray);
-        macArray = NULL;
-        return RETURN_ERR;
-    }
-
-    pthread_mutex_lock(&macAclMutex);
-    *output_uint = gMacAclcount;
-    pthread_mutex_unlock(&macAclMutex);
-    free(macArray);
-    macArray = NULL;
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d",__func__, __LINE__);
-
-    return RETURN_OK;
 }
 
 int wifi_getApIndexFromName(char *inputSsidString, int *output_int)
@@ -14515,6 +14949,7 @@ INT qca_get_htt_pdev_stats_cca_counters(const char *field, FILE *file, char *buf
 
 INT wifi_getRadioTrafficStats2(INT radioIndex,wifi_radioTrafficStats2_t *output_struct)
 {
+#if 0
     int apIndex = 0;
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
@@ -14602,8 +15037,10 @@ INT wifi_getRadioTrafficStats2(INT radioIndex,wifi_radioTrafficStats2_t *output_
             apIndex = VAP_RADIO_2G[i];
         } else if(radioIndex == wifi_radios.index_5g) {
             apIndex = VAP_RADIO_5G[i];
+#if (MAX_NUM_RADIOS == 3)
         } else {
             apIndex = VAP_RADIO_6G[i];
+#endif
         }
         buffer.data = vapstats;
         buffer.length = stats_total_len;
@@ -14866,13 +15303,12 @@ INT wifi_getRadioTrafficStats2(INT radioIndex,wifi_radioTrafficStats2_t *output_
         wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Unable to remove tmp file\n", __func__, __LINE__);
         return RETURN_ERR;
     }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
 
-int wifi_getSSIDTrafficStats2(int ssidIndex,
-                              wifi_ssidTrafficStats2_t *output_struct)
+int wifi_getSSIDTrafficStats2(int ssidIndex, wifi_ssidTrafficStats2_t *output_struct)
 {
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
@@ -14880,8 +15316,12 @@ int wifi_getSSIDTrafficStats2(int ssidIndex,
     int mld_index = 0, ret = 0;
     char interface[IFNAMSIZ] = {0};
 
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,
-                       ssidIndex);
+#if defined (OFW_RDKB)
+    wifi_basicTrafficStats_t basicStats;
+    wifi_trafficStats_t errorStats;
+#endif
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, ssidIndex);
 
     if (!output_struct)
     {
@@ -14896,52 +15336,72 @@ int wifi_getSSIDTrafficStats2(int ssidIndex,
 
     ret = wifi_getApRadioIndex(ssidIndex, &radioIndex);
     if (ret == RETURN_ERR) {
-	return RETURN_ERR;
+       return RETURN_ERR;
     }
 
     be_enabled = qca_Is11beEnabled(radioIndex);
-    if(be_enabled)
-    {
-	qca_GetMldIndex(ssidIndex, &mld_index);
-	snprintf(interface, sizeof(interface), "%s%d link_id %d", MLD_PREFIX, mld_index, qca_GetHwLinkId(radioIndex));
+    if(be_enabled) {
+        qca_GetMldIndex(ssidIndex, &mld_index);
+        snprintf(interface, sizeof(interface), "%s%d link_id %d", MLD_PREFIX, mld_index, qca_GetHwLinkId(radioIndex));
     }
-    else
-	snprintf(interface, sizeof(interface), "%s%d", AP_PREFIX, ssidIndex);
+    else {
+        snprintf(interface, sizeof(interface), "%s%d", AP_PREFIX, ssidIndex);
+    }
 
-    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_retrans | awk 'NR==3 { "
-             "print $1}'", interface);
+#if defined (OFW_RDKB)
+    // Basic traffic stats
+    if (wifi_getBasicTrafficStats(ssidIndex, &basicStats) == RETURN_OK) {
+        output_struct->ssid_BytesSent = basicStats.wifi_BytesSent;
+        output_struct->ssid_BytesReceived = basicStats.wifi_BytesReceived;
+        output_struct->ssid_PacketsSent = basicStats.wifi_PacketsSent;
+        output_struct->ssid_PacketsReceived = basicStats.wifi_PacketsReceived;
+    }
+
+    // Error and packet type stats
+    if (wifi_getWifiTrafficStats(ssidIndex, &errorStats) == RETURN_OK) {
+        output_struct->ssid_ErrorsSent = errorStats.wifi_ErrorsSent;
+        output_struct->ssid_ErrorsReceived = errorStats.wifi_ErrorsReceived;
+        output_struct->ssid_UnicastPacketsSent = errorStats.wifi_UnicastPacketsSent;
+        output_struct->ssid_UnicastPacketsReceived = errorStats.wifi_UnicastPacketsReceived;
+        output_struct->ssid_DiscardedPacketsSent = errorStats.wifi_DiscardedPacketsSent;
+        output_struct->ssid_DiscardedPacketsReceived = errorStats.wifi_DiscardedPacketsReceived;
+        output_struct->ssid_MulticastPacketsSent = errorStats.wifi_MulticastPacketsSent;
+        output_struct->ssid_MulticastPacketsReceived = errorStats.wifi_MulticastPacketsReceived;
+        output_struct->ssid_BroadcastPacketsSent = errorStats.wifi_BroadcastPacketsSent;
+        output_struct->ssid_BroadcastPacketsRecevied = errorStats.wifi_BroadcastPacketsRecevied;
+        output_struct->ssid_UnknownPacketsReceived = errorStats.wifi_UnknownPacketsReceived;
+    }
+#endif
+
+    // Retransmission and retry stats via wifitool
+    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_retrans | awk 'NR==3 { print $1}'", interface);
     _syscmd(cmd, buf, sizeof(buf));
     output_struct->ssid_RetransCount = strtol(buf, NULL, 10);
 
-    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_fail_retrans | awk "
-             "'NR==3 { print $1}'", interface);
+    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_fail_retrans | awk 'NR==3 { print $1}'", interface);
     _syscmd(cmd, buf, sizeof(buf));
     output_struct->ssid_FailedRetransCount = strtol(buf, NULL, 10);
 
-    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_success_mul_retrans | "
-             "awk 'NR==3 { print $1}'", interface);
+    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_success_mul_retrans | awk 'NR==3 { print $1}'", interface);
     _syscmd(cmd, buf, sizeof(buf));
     output_struct->ssid_MultipleRetryCount = strtol(buf, NULL, 10);
 
-    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_ack_failures | awk "
-             "'NR==3 { print $1}'", interface);
+    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_ack_failures | awk 'NR==3 { print $1}'", interface);
     _syscmd(cmd, buf, sizeof(buf));
     output_struct->ssid_ACKFailureCount = strtol(buf, NULL, 10);
 
-    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_aggr_pkts | awk 'NR==3 "
-             "{ print $1}'", interface);
+    snprintf(cmd, sizeof(cmd), "wifitool %s tr069_get_aggr_pkts | awk 'NR==3 { print $1}'", interface);
     _syscmd(cmd, buf, sizeof(buf));
     output_struct->ssid_AggregatedPacketCount = strtol(buf, NULL, 10);
 
+    // Retry count via apstats
     if(be_enabled)
     {
-	snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d -L %d | grep Retries | cut -d '=' "
-		 "-f2 | cut -b 2-", MLD_PREFIX, mld_index, radioIndex);
+        snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d -L %d | grep Retries | cut -d '=' -f2 | cut -b 2-", MLD_PREFIX, mld_index, radioIndex);
     }
     else
     {
-	snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d | grep Retries | cut -d '=' "
-		 "-f2 | cut -b 2-", AP_PREFIX, ssidIndex);
+        snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d | grep Retries | cut -d '=' -f2 | cut -b 2-", AP_PREFIX, ssidIndex);
     }
     _syscmd(cmd, buf, sizeof(buf));
     output_struct->ssid_RetryCount = strtol(buf, NULL, 10);
@@ -14989,6 +15449,37 @@ INT wifi_getSSIDName(INT apIndex, CHAR *output_string)
     return RETURN_OK;
 }
 
+int exec_hostapd_cli_set(const char *ctrl_interface, const char* ifname, const char* name, const char *value)
+{
+    char *argv[] = {"hostapd_cli", "-p", (char *)ctrl_interface, "-i", (char *)ifname, "SET", (char *)name, (char *)value, NULL};
+    int status;
+
+    if (!ctrl_interface || !ifname || !name || !value) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Invalid inputs %s,%s,%s,%s",
+            ctrl_interface, ifname, name, value);
+        return RETURN_ERR;
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        execvp("hostapd_cli", argv);
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "execvp failed: %s", strerror(errno));
+        _exit(127);
+    } else if (pid > 0) {
+        waitpid(pid, &status, 0);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            return RETURN_OK;
+        } else {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "hostapd_cli set command failed with status %d",
+                WEXITSTATUS(status));
+            return RETURN_ERR;
+        }
+    } else {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "fork failed");
+        return RETURN_ERR;
+    }
+}
+
 INT wifi_setSSIDName(INT apIndex, CHAR *ssid_string)
 {
     char conf_file[MAX_CONF_SIZE] = {0};
@@ -14998,6 +15489,7 @@ INT wifi_setSSIDName(INT apIndex, CHAR *ssid_string)
     struct hostapd_params params;
     int ret = 0, radioIndex = 0, count = 0, be_enabled = 0, mld_index = 0;
     char interface_name[IFNAMSIZ] = {0};
+    char ctrl_interface[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%s\n",__func__, __LINE__,
             apIndex,ssid_string);
@@ -15019,7 +15511,13 @@ INT wifi_setSSIDName(INT apIndex, CHAR *ssid_string)
         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
         return RETURN_ERR;
     }
-
+    ret = qca_GetCfg80211InterfaceName(apIndex, interface_name);
+    if (ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d Error getting interface name for ap Index:%d",
+            __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
     wifi_getApRadioIndex(apIndex, &radioIndex);
     be_enabled = qca_Is11beEnabled(radioIndex);
 
@@ -15045,10 +15543,17 @@ INT wifi_setSSIDName(INT apIndex, CHAR *ssid_string)
                     return RETURN_ERR;
                 }
 
-                ret = qca_hostapdProcessUpdate(apIndex, conf_file, &params, 1);
-                if(ret == RETURN_ERR)
-                {
-                    return RETURN_ERR;
+                ret = qca_FileParamRead(conf_file, "ctrl_interface", ctrl_interface,
+                    sizeof(ctrl_interface));
+                if (ret == RETURN_ERR) {
+                      wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error reading ctrl_interface param "
+                        "from %s", __func__, __LINE__, conf_file);
+                      return RETURN_ERR;
+                }
+
+                if (exec_hostapd_cli_set(ctrl_interface, interface_name, params.name, params.value) != RETURN_OK) {
+                      wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d hostapd_cli set failed for %s",
+                        __func__, __LINE__, interface_name);
                 }
 
                 if (!g_reload_oneshot){
@@ -15060,22 +15565,9 @@ INT wifi_setSSIDName(INT apIndex, CHAR *ssid_string)
             }
         }
 
-        ret = qca_GetCfg80211InterfaceName(apIndex, interface_name);
-        if(ret == RETURN_ERR)
-        {
-            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
-            return RETURN_ERR;
-        }
-
-        snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.mld_ssid %s", interface_name, ssid_string);
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0))
-        {
-            return RETURN_ERR;
-        }
-
-        ret = _syscmd("syscfg commit", buf, sizeof(buf));
-        if (ret != 0)
+        snprintf(cmd, sizeof(cmd), "wireless.%s.mld_ssid", interface_name);
+        ret = qcconfig_set_param(cmd, ssid_string);
+	if ((ret != 0))
         {
             return RETURN_ERR;
         }
@@ -15096,11 +15588,17 @@ INT wifi_setSSIDName(INT apIndex, CHAR *ssid_string)
             return RETURN_ERR;
         }
 
-        ret = qca_hostapdProcessUpdate(apIndex, conf_file, &params, 1);
+        ret = qca_FileParamRead(conf_file, "ctrl_interface", ctrl_interface,
+            sizeof(ctrl_interface));
+        if (ret == RETURN_ERR) {
+              wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error reading ctrl_interface param "
+                "from %s", __func__, __LINE__, conf_file);
+              return RETURN_ERR;
+        }
 
-        if(ret == RETURN_ERR)
-        {
-            return RETURN_ERR;
+        if (exec_hostapd_cli_set(ctrl_interface, interface_name, params.name, params.value) != RETURN_OK) {
+              wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d hostapd_cli set failed for %s",
+                __func__, __LINE__, interface_name);
         }
 
         if (!g_reload_oneshot){
@@ -15152,10 +15650,16 @@ int wifi_getApSecurityKeyPassphrase(int apIndex, char *output_string)
         return RETURN_ERR;
     }
 
-	if( radioIndex == wifi_radios.index_6g || !strcmp(security_mode, "WPA3-Personal") || !strcmp(security_mode, "WPA3-Personal-Transition"))
+	if( !strcmp(security_mode, "WPA3-Personal") || !strcmp(security_mode, "WPA3-Personal-Transition"))
 	{
 		ret = qca_FileParamRead(conf_file, "sae_password", buf, sizeof(buf));
 	}
+#if (MAX_NUM_RADIOS == 3)
+    else if (radioIndex == wifi_radios.index_6g)
+    {
+        ret = qca_FileParamRead(conf_file, "sae_password", buf, sizeof(buf));
+    }
+#endif
 	else
 	{
 		ret = qca_FileParamRead(conf_file, "wpa_passphrase", buf, sizeof(buf));
@@ -15189,6 +15693,9 @@ int wifi_setApSecurityKeyPassphrase(int apIndex, char *passPhrase)
 	int params_count = 0;
 	char security_mode[128] = {0};
 	int ret = 0;
+    char interface_name[IFNAMSIZ] = {0};
+    char ctrl_interface[MAX_BUF_SIZE] = {0};
+    int i;
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%s\n",__func__, __LINE__,
 			apIndex,passPhrase);
@@ -15212,21 +15719,12 @@ int wifi_setApSecurityKeyPassphrase(int apIndex, char *passPhrase)
 
 	strlcpy(option, passPhrase, sizeof(option));
 
-	if (!strcmp(security_mode, "WPA3-Personal") || !strcmp(security_mode, "WPA3-Personal-Transition"))
-	{
-		params[params_count].name = "sae_password";
-		params[params_count].value = option;
-                params_count++;
-		params[params_count].name = "wpa_passphrase";
-		params[params_count].value = option;
-		params_count++;
-	}
-	else
-	{
-		params[params_count].name = "wpa_passphrase";
-		params[params_count].value = option;
-		params_count++;
-	}
+    params[params_count].name = "sae_password";
+    params[params_count].value = option;
+    params_count++;
+    params[params_count].name = "wpa_passphrase";
+    params[params_count].value = option;
+    params_count++;
 #if 0 // handled in key.type for security key type
 	if(is_hal_sae == 1)
 	{
@@ -15247,19 +15745,34 @@ int wifi_setApSecurityKeyPassphrase(int apIndex, char *passPhrase)
         return RETURN_ERR;
     }
 
-        ret = qca_FileParamWrite(conf_file, params, params_count);
+    ret = qca_GetCfg80211InterfaceName(apIndex, interface_name);
+    if (ret == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d Error getting interface name for ap Index:%d",
+            __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
 
-	if(ret == RETURN_ERR)
-	{
-		return RETURN_ERR;
-	}
+    ret = qca_FileParamRead(conf_file, "ctrl_interface", ctrl_interface,
+            sizeof(ctrl_interface));
+    if (ret == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"Error reading 'ctrl_interface' param "
+                "from %s", conf_file);
+        return RETURN_ERR;
+    }
 
-	ret = qca_hostapdProcessUpdate(apIndex, conf_file, params, params_count);
-
-	if(ret == RETURN_ERR)
-	{
-		return RETURN_ERR;
-	}
+    for (i = 0; i < params_count; i++) {
+        ret = qca_FileParamUpdate(conf_file, params[i].name, params[i].value);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error updating %s to %s in %s", params[i].name,
+                params[i].value , conf_file);
+            return RETURN_ERR;
+        }
+        if (exec_hostapd_cli_set(ctrl_interface, interface_name, params[i].name,
+            params[i].value) != RETURN_OK) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s : %d hostapd_cli set failed for %s",
+                __func__, __LINE__, params[i].name);
+        }
+    }
 
 	if (!g_reload_oneshot) {
 		if(qca_reloadAp(apIndex, conf_file)==RETURN_ERR)
@@ -15267,7 +15780,8 @@ int wifi_setApSecurityKeyPassphrase(int apIndex, char *passPhrase)
 			return RETURN_ERR;
 		}
 	}
-	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
+	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d",__func__, __LINE__);
+
 	return RETURN_OK;
 }
 
@@ -15380,7 +15894,7 @@ int wifi_setApSecurityRadiusSettings(int apIndex, wifi_radius_setting_t *input)
     snprintf(radius_lifetime, sizeof(radius_lifetime), "%d",
              input->PMKLifetime);
     list[2].value = radius_lifetime;
-
+#ifndef OFW_RDKB
     list[3].name = "PMKCaching";
     snprintf(radius_caching, sizeof(radius_caching), "%d",
              input->PMKCaching);
@@ -15390,7 +15904,14 @@ int wifi_setApSecurityRadiusSettings(int apIndex, wifi_radius_setting_t *input)
     snprintf(radius_interval, sizeof(radius_interval), "%d",
              input->PMKCacheInterval);
     list[4].value = radius_interval;
+#else
+    // LGI halinterface does not have these members.
+    list[3].name = NULL;
+    list[3].value = NULL;
 
+    list[4].name = NULL;
+    list[4].value = NULL;
+#endif
     list[5].name = "MaxAuthenticationAttempts";
     snprintf(radius_attempts, sizeof(radius_attempts), "%d",
              input->MaxAuthenticationAttempts);
@@ -15497,7 +16018,7 @@ int wifi_getApSecurityRadiusSettings(int apIndex, wifi_radius_setting_t *output)
     }
 
     output->PMKLifetime = atoi(buf);
-
+#ifndef OFW_RDKB
     ret = qca_FileParamRead(conf_file, "PMKCaching", buf, sizeof(buf));
 
     if(ret == RETURN_ERR)
@@ -15515,7 +16036,7 @@ int wifi_getApSecurityRadiusSettings(int apIndex, wifi_radius_setting_t *output)
     }
 
     output->PMKCacheInterval = atoi(buf);
-
+#endif
     ret = qca_FileParamRead(conf_file, "MaxAuthenticationAttempts", buf,
                           sizeof(buf));
 
@@ -15638,6 +16159,13 @@ int wifi_factoryResetAP(int apIndex)
         return RETURN_ERR;
     }
 
+    ret = wifi_resetforap(apIndex);
+    if(ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
     ret = qca_GetHostapdConfName(apIndex, conf_file);
     if(ret == RETURN_ERR)
     {
@@ -15666,7 +16194,7 @@ int wifi_factoryResetAP(int apIndex)
         if(qca_GetMldIndex(apIndex, &mld_index) != RETURN_OK)
             return RETURN_ERR;
 
-        ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], radioIndex);
+        ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], qca_GetHwLinkId(radioIndex));
         if(ret == RETURN_ERR)
         {
             wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_deleteMldLink failed in %s:%d\n",__func__, __LINE__);
@@ -15793,6 +16321,7 @@ int wifi_deleteAp(int apIndex)
 
 INT wifi_setRadioChannelMode(INT radioIndex, CHAR *channelMode, BOOL gOnlyFlag, BOOL nOnlyFlag, BOOL acOnlyFlag)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	char cmd[MAX_CMD_SIZE] = {0};
 	int apIndex;
@@ -15800,6 +16329,7 @@ INT wifi_setRadioChannelMode(INT radioIndex, CHAR *channelMode, BOOL gOnlyFlag, 
 	char channel_mode[MAX_BUF_SIZE] = {0};
 	char interface_name[IFNAMSIZ] = {0};
     int link;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%s:%d:%d:%d\n",__func__,
 			__LINE__,radioIndex,channelMode,gOnlyFlag,nOnlyFlag,
@@ -15853,13 +16383,14 @@ INT wifi_setRadioChannelMode(INT radioIndex, CHAR *channelMode, BOOL gOnlyFlag, 
 #endif
 	memset(cmd, 0, sizeof(cmd));
 	if (ret != 0)
-		snprintf(cmd,sizeof(cmd),"syscfg set nl80211-phyMode-%s-mode %s",interface_name,channel_mode);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-
-	if (ret != 0)
 	{
-		return RETURN_ERR;
+		snprintf(cmd,sizeof(cmd),"nl80211-phyMode-%s-mode",interface_name);
+
+		ret = qcconfig_set_param(cmd, channel_mode);
+		if (ret != 0)
+		{
+			return RETURN_ERR;
+		}
 	}
 
 	memset(cmd, 0, sizeof(cmd));
@@ -15879,9 +16410,9 @@ INT wifi_setRadioChannelMode(INT radioIndex, CHAR *channelMode, BOOL gOnlyFlag, 
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-pureg %d",
-			AP_PREFIX, apIndex, gOnlyFlag);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pureg", AP_PREFIX, apIndex);
+	snprintf(value,sizeof(value),"%d",gOnlyFlag);
+	ret = qcconfig_set_param(cmd, value);
 	if (ret != 0)
 	{
 		return RETURN_ERR;
@@ -15905,9 +16436,10 @@ INT wifi_setRadioChannelMode(INT radioIndex, CHAR *channelMode, BOOL gOnlyFlag, 
 
 	memset(cmd, 0, sizeof(cmd));
 
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-puren %d",
-			AP_PREFIX, apIndex, nOnlyFlag);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren", AP_PREFIX, apIndex);
+	snprintf(value,sizeof(value),"%d",nOnlyFlag);
+	ret = qcconfig_set_param(cmd, value);
+	if(ret != 0)
 	if (ret != 0)
 	{
 		return RETURN_ERR;
@@ -15929,33 +16461,30 @@ INT wifi_setRadioChannelMode(INT radioIndex, CHAR *channelMode, BOOL gOnlyFlag, 
 		return RETURN_ERR;
 	}
 	memset(cmd, 0, sizeof(cmd));
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ac",AP_PREFIX, apIndex);
+	snprintf(value,sizeof(value),"%d",acOnlyFlag);
+	ret = qcconfig_set_param(cmd, value);
 
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-pure11ac %d",
-			AP_PREFIX, apIndex, acOnlyFlag);
-	ret = _syscmd(cmd, buf, sizeof(buf));
 	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if (ret != 0)
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setApWpsEnable(INT apIndex, BOOL enableValue)
 {
+#if 0
     char cmd[MAX_BUF_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     char conf_file[MAX_CONF_SIZE] = {0};
     struct hostapd_params params;
     char option[MAX_BUF_SIZE] = {0};
     int ret = 0;
-    int link; 
+    int link;
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
             apIndex,enableValue);
@@ -15982,16 +16511,11 @@ INT wifi_setApWpsEnable(INT apIndex, BOOL enableValue)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-wps %d", AP_PREFIX,apIndex, enableValue);
+    snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-wps", AP_PREFIX,apIndex);
 
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    snprintf(value,sizeof(value),"%d",enableValue);
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
     {
         return RETURN_ERR;
     }
@@ -16033,7 +16557,7 @@ INT wifi_setApWpsEnable(INT apIndex, BOOL enableValue)
         	return RETURN_ERR;
     	}
     }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -16107,7 +16631,7 @@ INT wifi_getIndexFromName(CHAR *inputSsidString, INT *output_int)
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
 
-    if (*inputSsidString == NULL || !output_int)
+    if (!inputSsidString || !output_int)
     {
         return RETURN_ERR;
     }
@@ -16184,46 +16708,49 @@ int wifi_getRadioDfsAtBootUpEnable(int radioIndex , unsigned char *output_bool)
 INT wifi_getRadioAutoChannelRefreshPeriod(INT radioIndex,
                                           ULONG *output_ulong)
 {
-	char cmd[MAX_CMD_SIZE] = {0};
-	char buf[MAX_BUF_SIZE] = {0};
-	int ret = 0;
-	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_SCANTIME;
-	ULONG get_value = 0;
+    char cmd[MAX_CMD_SIZE];
+    char buf[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+    ULONG get_value = 0;
 
-	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d\n",__func__, __LINE__,
-			radioIndex);
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d", __func__, __LINE__,
+            radioIndex);
 
+    if (!output_ulong) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d:%d Invalid buffer", __func__,
+            __LINE__, radioIndex);
+        return RETURN_ERR;
+    }
 
-	if (!output_ulong)
-	{
-		return RETURN_ERR;
-	}
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
 
-	radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+    if(radioIndex == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d:%d Invalid Radio", __func__,
+            __LINE__, radioIndex);
+        return RETURN_ERR;
+    }
 
-	if(radioIndex == RETURN_ERR)
-	{
-		return RETURN_ERR;
-	}
+    snprintf(cmd, sizeof(cmd), "acs_refresh-%s%d", RADIO_PREFIX,radioIndex);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d: %s Failed", __func__,
+            __LINE__, cmd);
+        return RETURN_ERR;
+    }
 
-	snprintf(cmd, sizeof(cmd),"%s%d", RADIO_PREFIX, radioIndex);
-	if((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &get_value, sizeof(get_value))) < 0) {
-		wifi_hal_dbg_print(WIFI_HAL_ERR,"%s%d wifi_getRadioAutoChannelRefreshPeriod : %lu failed \n", __func__, __LINE__, get_value);
-		return RETURN_ERR;
-	}
-
-	*output_ulong = get_value;
-	wifi_hal_dbg_print(WIFI_HAL_INFO,"Exiting %s:%d value:%lu\n",__func__, __LINE__, *output_ulong);
-	return RETURN_OK;
+    *output_ulong = atoi(buf);
+    wifi_hal_dbg_print(WIFI_HAL_INFO,"Exiting %s:%d value:%lu",__func__, __LINE__, *output_ulong);
+    return RETURN_OK;
 }
 
 INT wifi_getRadioAutoChannelRefreshPeriodSupported(INT radioIndex, BOOL *output_bool)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_SCANTIME;
-	int ch_periodsupport;
+    int ch_periodsupport = 0;
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, radioIndex);
 
@@ -16247,13 +16774,14 @@ INT wifi_getRadioAutoChannelRefreshPeriodSupported(INT radioIndex, BOOL *output_
 	}
 
 	*output_bool = ch_periodsupport;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 int wifi_getRadioDCSSupported(int radioIndex, BOOL *output_bool)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	int ret = 0;
 	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_DCS;
@@ -16282,7 +16810,7 @@ int wifi_getRadioDCSSupported(int radioIndex, BOOL *output_bool)
 	}
 	*output_bool = get_dcssupport;
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%dvalue : %d success \n", __func__, __LINE__, get_dcssupport);
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -16364,9 +16892,9 @@ int wifi_getRadioCountryCode(int radioIndex, char *output_string)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg get nl80211-country-%s%d-setCountry", RADIO_PREFIX, radioIndex);
+    snprintf(cmd, sizeof(cmd), "nl80211-country-%s%d-setCountry", RADIO_PREFIX, radioIndex);
 
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 
     if ((ret != 0) && (strlen(buf) == 0))
     {
@@ -16382,6 +16910,7 @@ int wifi_getRadioCountryCode(int radioIndex, char *output_string)
 
 int wifi_getRadioIGMPSnoopingEnable(int radioIndex,BOOL *output_bool )
 {
+#if 0
     char buf[MAX_BUF_SIZE] = {0};
     char cmd[MAX_CMD_SIZE] = {0};
     int apIndex;
@@ -16422,13 +16951,14 @@ int wifi_getRadioIGMPSnoopingEnable(int radioIndex,BOOL *output_bool )
     }
 
     *output_bool = enable;
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
 
 INT wifi_getApBeaconInterval(INT apIndex, INT *output)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
@@ -16464,17 +16994,20 @@ INT wifi_getApBeaconInterval(INT apIndex, INT *output)
     }
 
     *output = res;
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d result = %d\n",__func__, __LINE__, *output);
     return RETURN_OK;
 }
 
 INT wifi_setApBeaconInterval(INT apIndex, INT beaconInterval)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	char cmd[MAX_CMD_SIZE] = {0};
 	char conf_file[MAX_CONF_SIZE] = {0};
         struct hostapd_params params;
         char option[MAX_BUF_SIZE] = {0};
+	char value[MAX_BUF_SIZE] = {0};
 	int ret = 0;
     int link;
     int currBeaconInterval = 0;
@@ -16516,17 +17049,10 @@ INT wifi_setApBeaconInterval(INT apIndex, INT beaconInterval)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-bintval %d",
-			AP_PREFIX, apIndex, beaconInterval);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-bintval",AP_PREFIX, apIndex);
+	snprintf(value,sizeof(value),"%d",beaconInterval);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
@@ -16556,6 +17082,7 @@ INT wifi_setApBeaconInterval(INT apIndex, INT beaconInterval)
                         return RETURN_ERR;
                 }
         }
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -16702,6 +17229,7 @@ int wifi_getRadioSupportedDataTransmitRates(int radioIndex, char *output_rates)
 
 int wifi_getRadioIEEE80211hEnabled(int radioIndex, BOOL *enable)
 {
+#if 0
 	char cmd[MAX_BUF_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -16739,19 +17267,21 @@ int wifi_getRadioIEEE80211hEnabled(int radioIndex, BOOL *enable)
 		return RETURN_ERR;
 	}
 	*enable = get_doth;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioIEEE80211hEnabled(INT radioIndex, BOOL enable)
 {
+#if 0
     char buf[MAX_BUF_SIZE] = {0};
     char cmd[MAX_CMD_SIZE] = {0};
     int ret = 0;
     int apIndex;
     int enable_1=(int)enable;
     int link;
+    char value[MAX_CMD_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,radioIndex,enable);
 
@@ -16780,25 +17310,21 @@ INT wifi_setRadioIEEE80211hEnabled(INT radioIndex, BOOL enable)
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-doth %d",AP_PREFIX, apIndex, enable);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-doth",AP_PREFIX, apIndex);
+    snprintf(value,sizeof(value),"%d",enable);
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
     {
         return RETURN_ERR;
     }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
 
 int wifi_getRadioIEEE80211hSupported(int radioIndex, BOOL  *Supported)
 {
+#if 0
     char cmd[MAX_BUF_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int apIndex;
@@ -16838,7 +17364,7 @@ int wifi_getRadioIEEE80211hSupported(int radioIndex, BOOL  *Supported)
     }
 
     *Supported = i;
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -16903,10 +17429,11 @@ int wifi_getRadioMaxBitRate(int radioIndex, char *output_string)
 
 INT wifi_getRadioDCSEnable(INT radioIndex,BOOL *output_bool )
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	int ret = 0;
 	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_DCS;
-	int get_dcs_enable;
+    int get_dcs_enable = 0;
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, radioIndex);
 
@@ -16930,13 +17457,14 @@ INT wifi_getRadioDCSEnable(INT radioIndex,BOOL *output_bool )
 	}
 
 	*output_bool = get_dcs_enable;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_getRadioExtChannel(INT radioIndex, CHAR *output_string)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -16984,7 +17512,7 @@ INT wifi_getRadioExtChannel(INT radioIndex, CHAR *output_string)
 	{
 		strlcpy(output_string,"Auto", 5);
 	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -17197,11 +17725,12 @@ int wifi_getSSIDMACAddress(int ssidIndex, CHAR *output_string) //Tr181
 
 INT wifi_getRadioBeaconPeriod(INT radioIndex, unsigned int *output)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int apIndex;
 	int ret = 0;
-	unsigned int get_bintval;
+    unsigned int get_bintval = 0;
     int link;
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, radioIndex);
@@ -17241,20 +17770,21 @@ INT wifi_getRadioBeaconPeriod(INT radioIndex, unsigned int *output)
 		return RETURN_ERR;
 	}
 	*output = get_bintval;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
 INT wifi_setRadioBeaconPeriod(INT radioIndex, unsigned int BeaconPeriod)
 {
-
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	char cmd[MAX_CMD_SIZE] = {0};
 	int apIndex, ret = 0, *ptr = NULL;
 	char conf_file[MAX_CONF_SIZE] = {0};
         struct hostapd_params params;
         char option[MAX_BUF_SIZE] = {0};
+	char value[MAX_CMD_SIZE] = {0};
     int link;
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%u\n",__func__, __LINE__,
@@ -17297,24 +17827,20 @@ INT wifi_setRadioBeaconPeriod(INT radioIndex, unsigned int BeaconPeriod)
 		ptr = RADIO_VAPS_2G;
 	}else if (radioIndex == wifi_radios.index_5g){
 		ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
 	}else if (radioIndex == wifi_radios.index_6g){
 		ptr = RADIO_VAPS_6G;
+#endif
 	}
 
 	for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
 		apIndex = *(ptr+i);
 		if(isValidAPIndex(apIndex)) {
 			memset(cmd, 0, sizeof(cmd));
-			snprintf(cmd, sizeof(cmd),"syscfg set nl80211-vap-%s%d-bintval %u",AP_PREFIX, apIndex, BeaconPeriod);
-
-			ret = _syscmd(cmd, buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
-			{
-				return RETURN_ERR;
-			}
-
-			ret = _syscmd("syscfg commit", buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0))
+			snprintf(cmd, sizeof(cmd),"nl80211-vap-%s%d-bintval",AP_PREFIX, apIndex);
+			snprintf(value,sizeof(value),"%u",BeaconPeriod);
+			ret = qcconfig_set_param(cmd, value);
+			if (ret != 0)
 			{
 				return RETURN_ERR;
 			}
@@ -17344,7 +17870,7 @@ INT wifi_setRadioBeaconPeriod(INT radioIndex, unsigned int BeaconPeriod)
 			continue;
 		}
 	}
-	
+#endif	
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -17485,6 +18011,7 @@ INT wifi_isZeroDFSSupported(unsigned int radioIndex, BOOL *supported)
 
 int wifi_getZeroDFSState(unsigned int radioIndex, BOOL *enable, BOOL *precac)
 {
+#if 0
     char cmd[MAX_CMD_SIZE];
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
@@ -17512,8 +18039,8 @@ int wifi_getZeroDFSState(unsigned int radioIndex, BOOL *enable, BOOL *precac)
         return RETURN_ERR;
     }
 #else
-    snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-zerodfs", qcaRadioIndex);
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wifi%d-zerodfs", qcaRadioIndex);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0)) {
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s failed", __func__, __LINE__, cmd);
         return RETURN_ERR;
@@ -17523,12 +18050,13 @@ int wifi_getZeroDFSState(unsigned int radioIndex, BOOL *enable, BOOL *precac)
     *enable = *precac = gPreCACEnable;
     wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d ZeroDFS is %s for radio %d",__func__, __LINE__,
         *enable ? "Enabled" : "Disabled", radioIndex );
-
+#endif
     return RETURN_OK;
 }
 
 int wifi_setZeroDFSState(unsigned int radioIndex, BOOL enable, BOOL precac)
 {
+#if 0
     (void)precac;
     BOOL supported;
     int ret;
@@ -17537,6 +18065,7 @@ int wifi_setZeroDFSState(unsigned int radioIndex, BOOL enable, BOOL precac)
     int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_PRECAC_ENABLE;
     int qcaRadioIndex;
     int value;
+    char qcconfig_value[MAX_BUF_SIZE] ={0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d", __func__, __LINE__, radioIndex);
     value = enable ? 1 : 0;
@@ -17570,21 +18099,23 @@ int wifi_setZeroDFSState(unsigned int radioIndex, BOOL enable, BOOL precac)
         return RETURN_ERR;
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg set wifi%d-zerodfs %d; syscfg commit", qcaRadioIndex, value);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    snprintf(cmd, sizeof(cmd), "wifi%d-zerodfs", qcaRadioIndex);
+    snprintf(qcconfig_value, sizeof(qcconfig_value), "%d", value);
+    ret = qcconfig_set_param(cmd, qcconfig_value);
+    if (ret != 0)
+    {
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s failed", __func__, __LINE__, cmd);
         return RETURN_ERR;
     }
 
-    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d %s ZeroDFS for Radio %d", __func__, __LINE__,
-        enable?"Enabled":"Disabled", radioIndex);
-
+    wifi_hal_dbg_print(WIFI_HAL_INFO, "%s:%d %s ZeroDFS for Radio %d", __func__, __LINE__, enable?"Enabled":"Disabled", radioIndex);
+#endif
     return RETURN_OK;
 }
 
 static INT qca_sync_zerowait_dfs(INT radioIndex)
 {
+#if 0
     BOOL supported;
     int qcaRadioIndex;
     char cmd[MAX_CMD_SIZE];
@@ -17599,8 +18130,8 @@ static INT qca_sync_zerowait_dfs(INT radioIndex)
         wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Invalid Radio: %d", __func__, __LINE__, radioIndex);
         return RETURN_ERR;
     }
-    snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-zerodfs", qcaRadioIndex);
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wifi%d-zerodfs", qcaRadioIndex);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0)) {
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s failed", __func__, __LINE__, cmd);
         return RETURN_ERR;
@@ -17624,16 +18155,82 @@ static INT qca_sync_zerowait_dfs(INT radioIndex)
                 __func__, __LINE__);
         }
     }
-
+#endif
     return RETURN_OK;
+}
+
+unsigned int qca_getWifiHwmodes(const char *filepath)
+{
+    FILE *fp;
+    char buffer[MAX_CMD_SIZE];
+    unsigned int mode;
+    char *token, *p;
+    char baseMode[16];
+    char *underscore;
+    size_t len;
+
+    mode = 0;
+    fp = fopen(filepath, "r");
+    if (!fp) {
+		wifi_hal_dbg_print(WIFI_HAL_ERR, "Failed to open hwmode file!");
+        return RETURN_ERR;
+    }
+
+    if (!fgets(buffer, sizeof(buffer), fp)) {
+        fclose(fp);
+        return 0;
+    }
+    fclose(fp);
+
+    token = strtok_r(buffer, " \n", &p);
+    while (token != NULL) {
+        memset(baseMode, 0, sizeof(baseMode));
+        underscore = strchr(token, '_');
+        if (underscore) {
+            len = underscore - token;
+            if (len < sizeof(baseMode)) {
+                strlcpy(baseMode, token, len + 1);
+            }
+        } else {
+            strlcpy(baseMode, token, sizeof(baseMode));
+        }
+
+        if (strcmp(baseMode, "11A") == 0) {
+            mode |= WIFI_80211_VARIANT_A;
+        } else if (strcmp(baseMode, "11B") == 0) {
+            mode |= WIFI_80211_VARIANT_B;
+        } else if (strcmp(baseMode, "11G") == 0) {
+            mode |= WIFI_80211_VARIANT_G;
+        } else if (strcmp(baseMode, "11N") == 0 || strcmp(baseMode, "11NA") == 0 || strcmp(baseMode, "11NG") == 0) {
+            mode |= WIFI_80211_VARIANT_N;
+        } else if (strcmp(baseMode, "11H") == 0) {
+            mode |= WIFI_80211_VARIANT_H;
+        } else if (strcmp(baseMode, "11AC") == 0) {
+            mode |= WIFI_80211_VARIANT_AC;
+        } else if (strcmp(baseMode, "11AD") == 0) {
+            mode |= WIFI_80211_VARIANT_AD;
+        } else if (strcmp(baseMode, "11AX") == 0 || strcmp(baseMode, "11AXA") == 0 || strcmp(baseMode, "11AXG") == 0) {
+            mode |= WIFI_80211_VARIANT_AX;
+        } else if (strcmp(baseMode, "11BE") == 0 || strcmp(baseMode, "11BEA") == 0 || strcmp(baseMode, "11BEG") == 0) {
+            mode |= WIFI_80211_VARIANT_BE;
+        }
+
+        token = strtok_r(NULL, " \n", &p);
+    }
+
+    return mode;
 }
 
 INT wifi_setRadioCountryCode(INT radioIndex, CHAR *CountryCode)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int apIndex, ret = 0;
-    int i = 0;
+    int i = 0, j = 0;
+    char hwmodePath[MAX_BUF_SIZE] = {0};
+    int *ptr = NULL;
+    int be_enabled = 0;
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d:%s\n",__func__, __LINE__, radioIndex,CountryCode);
 
@@ -17655,21 +18252,47 @@ INT wifi_setRadioCountryCode(INT radioIndex, CHAR *CountryCode)
     for(i = 0; i < MAX_NUM_RADIOS; i++)
     {
         memset(cmd, 0, sizeof(cmd));
-        snprintf(cmd, sizeof(cmd), "syscfg set nl80211-country-%s%d-setCountry %s",RADIO_PREFIX, i, CountryCode);
-
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
+        snprintf(cmd, sizeof(cmd), "nl80211-country-%s%d-setCountry %s",RADIO_PREFIX, i);
+        ret = qcconfig_set_param(cmd, CountryCode);
+        if (ret != 0)
         {
             return RETURN_ERR;
         }
+
+        be_enabled = qca_Is11beEnabled(i);
+        if(be_enabled)
+        {
+            snprintf(hwmodePath, sizeof(hwmodePath), "/sys/class/net/wifi%d/hwmodes",i);
+            if(qca_getWifiHwmodes(hwmodePath) == 0)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_DBG,"\n %s: wifi%d is down after country code change!!\n", __func__,i);
+                if (i == wifi_radios.index_2g){
+                    ptr = RADIO_VAPS_2G;
+                }else if (i == wifi_radios.index_5g){
+                    ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
+                }else if (i == wifi_radios.index_6g){
+                    ptr = RADIO_VAPS_6G;
+#endif
+                }
+                for (j = 0; j < MAX_NUM_VAP_PER_RADIO; j++)
+                {
+                    if(!isValidAPIndex(*(ptr+j)))
+                    {
+                        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Invalid ap index:%d %s:%d\n", *(ptr+j), __func__, __LINE__);
+                        continue;
+                    }
+                    ret = qca_configureMLDUnit(*(ptr+j), -1);
+                    if(ret == RETURN_ERR)
+                    {
+                        wifi_hal_dbg_print(WIFI_HAL_ERR,"RETURN_ERR, qca_configureMLDUnit failed in %s:%d\n",__func__, __LINE__);
+                        return RETURN_ERR;
+                    }
+                }
+            }
+        }
     }
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
 	return RETURN_OK;
 }
@@ -17725,6 +18348,7 @@ int wifi_getSSIDNumberOfEntries(unsigned long *output)
 
 int wifi_getRadioDfsEnable(int radioIndex,BOOL  *output_bool)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -17758,7 +18382,7 @@ int wifi_getRadioDfsEnable(int radioIndex,BOOL  *output_bool)
 		*output_bool = TRUE;
 	else
 		*output_bool = FALSE;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -17856,9 +18480,9 @@ int wifi_getRadioTransmitPowerSupported(int radioIndex, char *output_list)
         return RETURN_ERR;
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg get TransmitPowerSupported");
-
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "TransmitPowerSupported");
+    memset(buf, 0, sizeof(buf));
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
     if ((ret != 0) && (strlen(buf) == 0))
     {
         return RETURN_ERR;
@@ -17885,6 +18509,7 @@ int wifi_getRadioTransmitPowerSupported(int radioIndex, char *output_list)
 
 INT wifi_getApDTIMInterval(INT apIndex, INT *output)
 {
+#if 0
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0;
@@ -17920,11 +18545,13 @@ INT wifi_getApDTIMInterval(INT apIndex, INT *output)
 
     *output = res;
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d result = %d\n",__func__, __LINE__, *output);
+#endif
     return RETURN_OK;
 }
 
 INT wifi_setApDTIMInterval(INT apIndex, INT dtimInterval)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	char conf_file[MAX_CONF_SIZE] = {0};
@@ -17933,6 +18560,7 @@ INT wifi_setApDTIMInterval(INT apIndex, INT dtimInterval)
 	int ret = 0;
     int link;
     int curr_dtimInterval = -1;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
 			apIndex,dtimInterval);
@@ -17971,19 +18599,13 @@ INT wifi_setApDTIMInterval(INT apIndex, INT dtimInterval)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd), "syscfg set nl80211-vap-%s%d-dtim_period %d",
-			AP_PREFIX, apIndex, dtimInterval);
+	snprintf(cmd,sizeof(cmd), "nl80211-vap-%s%d-dtim_period",AP_PREFIX, apIndex);
 
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(value, sizeof(value), "%d", dtimInterval);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
-		return RETURN_ERR;
-	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
+	  return RETURN_ERR;
 	}
 
 	snprintf(option, sizeof(option), "%d", dtimInterval);
@@ -18012,6 +18634,7 @@ INT wifi_setApDTIMInterval(INT apIndex, INT dtimInterval)
 			return RETURN_ERR;
 		}
 	}
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -18099,13 +18722,14 @@ int wifi_setRadioBasicDataTransmitRates(int radioIndex, char *TransmitRates)
 int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
 {
 	char conf_file[MAX_CONF_SIZE] = {0};
-	struct hostapd_params list[6] = {0};
+	struct hostapd_params list[15] = {0};
 	char aMode[MAX_BUF_SIZE] = {0};
 	char ieee8021x[MAX_BUF_SIZE] = {0};
 	char wps_state[MAX_BUF_SIZE] = {0};
 	char eap_server[MAX_BUF_SIZE] = {0};
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
+	char value[MAX_CMD_SIZE] = {0};
 	char sae_pwe[MAX_BUF_SIZE] = {0};
 	char sae_require_mfp[MAX_BUF_SIZE] = {0};
 	int ret = 0, count = 2, links = -1;
@@ -18135,25 +18759,20 @@ int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-wps_state %d",AP_PREFIX, apIndex, wps_state_present);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-wps_state",AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", wps_state_present);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
 
    	ret = wifi_getApRadioIndex(apIndex, &radioIndex);
         if (ret == RETURN_ERR) {
            return RETURN_ERR;
         }
+
+    be_enabled = qca_Is11beEnabled(radioIndex);
 
 	memset(cmd, 0, sizeof(cmd));
 	memset(buf, 0, sizeof(buf));
@@ -18180,8 +18799,9 @@ int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
 	else if ((strncmp(authMode, "PSKAuthentication", 17) == 0) ||
 			(strncmp(authMode, "SharedAuthentication", 20) == 0))
 	{
-		snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-wps_state", AP_PREFIX, apIndex);
-		ret = _syscmd(cmd, buf, sizeof(buf));
+		snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-wps_state", AP_PREFIX, apIndex);
+		memset(buf, 0, sizeof(buf));
+		ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 		if ((ret != 0) && (strlen(buf) == 0))
 		{
 			return RETURN_ERR;
@@ -18239,6 +18859,24 @@ int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
                 strlcpy(sae_require_mfp, "0", 2);
 
 	}
+    else if (strncmp(authMode,"SAECompatibleAuthentication", 27) == 0)
+    {
+        if (radioIndex == wifi_radios.index_6g) {
+            strlcpy(aMode, "SAE", strlen("SAE")+1);
+        } else {
+            strlcpy(aMode, "WPA-PSK", strlen("WPA-PSK")+1);
+        }
+        strlcpy(wps_state, "0", 2);
+        strlcpy(eap_server, "1", 2);
+//        strlcpy(rsn_override_Key_mgmt, "SAE", strlen("SAE")+1);
+//        strlcpy(rsn_override_Pairwise, "CCMP", strlen("CCMP")+1);
+//        strlcpy(rsn_override_omit_rsnxe, "1", 2);
+//        strlcpy(rsn_override_mfp, "2", 2);
+//        strlcpy(sae_pwe, "2", 2);
+//        strlcpy(beacon_prot, "1", 2);
+        strlcpy(ieee8021x, "0", 2);
+        count =10;
+    }
 	else if( strncmp(authMode, "SAETAuthentication", 18) == 0)
 	{
 		count = 4;
@@ -18256,22 +18894,25 @@ int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
 		 * For 2 Link MLO without 6G we need sae_pwe as 2  
 		 */
 
-		if (radioIndex != wifi_radios.index_6g) {
+		if (radioIndex == wifi_radios.index_2g || radioIndex == wifi_radios.index_5g) {
 			strlcpy(sae_pwe,"2",2);
 		}
+#if (MAX_NUM_RADIOS == 3)
 		else {
 			strlcpy(sae_pwe,"1",2);
 		}
-
+#endif
 	       /* For 6G vap its mandatory for sae_pwe to be 1 and MFP is 2 */
 	       strlcpy(ieee8021x, "0", 2);
                strlcpy(sae_require_mfp, "1", 2);
-	       if (radioIndex != wifi_radios.index_6g) {
+	       if (radioIndex == wifi_radios.index_2g || radioIndex == wifi_radios.index_5g) {
 		   wifi_setApSecurityMFPConfig(apIndex,"Optional");
 	       } 
+#if (MAX_NUM_RADIOS == 3)
 	       else {
 		       wifi_setApSecurityMFPConfig(apIndex,"Required");
 	       }
+#endif
 	}
 
 	list[0].name = "ieee8021x";
@@ -18323,6 +18964,54 @@ int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
                         list[5].name = "sae_require_mfp";
                         list[5].value = sae_require_mfp;
 		break;
+        case 10:
+            list[2].name = "wps_state";
+            list[2].value = wps_state;
+            list[3].name = "eap_server";
+            list[3].value = eap_server;
+            count = 4;
+            if (radioIndex != wifi_radios.index_6g) {
+                list[count].name  = "rsn_override_key_mgmt";
+                list[count].value = "SAE";
+                count++;
+                list[count].name  = "rsn_override_pairwise";
+                list[count].value = "CCMP";
+                count++;
+                list[count].name = "rsn_override_omit_rsnxe";
+                list[count].value = "1";
+                count++;
+                list[count].name = "rsn_override_mfp";
+                list[count].value = "2";
+                count++;
+                list[count].name  ="sae_pwe";
+                list[count].value = "2";
+                count++;
+                list[count].name = "ieee80211w";
+                list[count].value = "1";
+                count++;
+            } else {
+                list[count].name  ="sae_pwe";
+                list[count].value = "1";
+                count++;
+                list[count].name = "ieee80211w";
+                list[count].value = "2";
+                count++;
+            }
+            list[count].name = "beacon_prot";
+            list[count].value = "1";
+            count++;
+            if (be_enabled) {
+                list[count].name = "rsn_override_key_mgmt_2";
+                list[count].value = "SAE-EXT-KEY";
+                count++;
+                list[count].name = "rsn_override_pairwise_2";
+                list[count].value = "GCMP-256";
+                count++;
+                list[count].name = "rsn_override_mfp_2";
+                list[count].value = "2";
+                count++;
+            }
+            break;
 	}
 
 	ret = qca_FileParamWrite(conf_file, list, count);
@@ -18330,6 +19019,25 @@ int wifi_setApBasicAuthenticationMode(int apIndex, char *authMode)
 	{
 		return RETURN_ERR;
 	}
+
+    if (strncmp(authMode, "SAECompatibleAuthentication", 27) != 0) {
+        snprintf(cmd, sizeof(cmd),
+            "sed -i '/rsn_override_omit_rsnxe/d' %s ;"
+            "sed -i '/rsn_override_key_mgmt/d' %s ;"
+            "sed -i '/rsn_override_pairwise/d' %s ;"
+            "sed -i '/rsn_override_mfp/d' %s ;"
+            "sed -i '/beacon_prot/d' %s ;"
+            "sed -i '/rsn_override_key_mgmt_2/d' %s ;"
+            "sed -i '/rsn_override_pairwise_2/d' %s ;"
+            "sed -i '/rsn_override_mfp_2/d' %s ;",
+            conf_file, conf_file, conf_file, conf_file, conf_file,
+            conf_file, conf_file, conf_file);
+            ret = _syscmd(cmd, buf, sizeof(buf));
+            if ((ret != 0) && (strlen(buf) == 0)) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d %s exec failed",
+                __func__, __LINE__, cmd);
+            }
+    }
 
 	if(qca_hostapdRaw_Rem_Add(apIndex) == RETURN_ERR){
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"Exiting %s:%d\n",__func__, __LINE__);
@@ -18348,11 +19056,13 @@ int wifi_pushSSID(int apIndex, char *ssid)
 
 INT wifi_setRadioTrafficStatsRadioStatisticsEnable(INT radioIndex,BOOL enable)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int apIndex, ret = 0;
 	int param = OL_SPECIAL_PARAM_SHIFT | OL_SPECIAL_PARAM_ENABLE_OL_STATS;
     int link;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,
 			radioIndex,enable);
@@ -18379,12 +19089,10 @@ INT wifi_setRadioTrafficStatsRadioStatisticsEnable(INT radioIndex,BOOL enable)
 	}
 
 	memset(cmd,0,sizeof(cmd));
-
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-radio-%s%d-enable_ol_stats %d",
-			RADIO_PREFIX, radioIndex, enable);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-radio-%s%d-enable_ol_stats",RADIO_PREFIX, radioIndex);
+	snprintf(value, sizeof(value), "%d", enable);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
@@ -18406,22 +19114,14 @@ INT wifi_setRadioTrafficStatsRadioStatisticsEnable(INT radioIndex,BOOL enable)
 
 
 	memset(cmd, 0, sizeof(cmd));
-
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-chutil_enab %d",
-			AP_PREFIX, apIndex, enable);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-chutil_enab",AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", enable);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -18709,6 +19409,11 @@ int wifi_setApSecurityPreSharedKey(int apIndex, char *preSharedKey)
     struct hostapd_params params[2] = {0};
     int len;
     int ret = 0;
+    int params_count = 0;
+    char interface_name[IFNAMSIZ] = {0};
+    char ctrl_interface[MAX_BUF_SIZE] = {0};
+    int radioIndex = 0;
+    int i;
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%s\n",__func__, __LINE__,
                        apIndex,preSharedKey);
@@ -18719,18 +19424,19 @@ int wifi_setApSecurityPreSharedKey(int apIndex, char *preSharedKey)
         return RETURN_ERR;
     }
 
-    int radioIndex = 0;
     wifi_getApRadioIndex(apIndex, &radioIndex);
 
     len = strlen(preSharedKey);
 
     if (len >= 8 && len <= 64)
     {
-	params[0].name = "wpa_passphrase";
+        params[params_count].name = "wpa_passphrase";
         strlcpy(option, preSharedKey, sizeof(option));
-        params[0].value = option;
-        params[1].name = "sae_password";
-        params[1].value = option;
+        params[params_count].value = option;
+        params_count++;
+        params[params_count].name = "sae_password";
+        params[params_count].value = option;
+        params_count++;
 
         ret = qca_GetHostapdConfName(apIndex, conf_file);
         if(ret == RETURN_ERR)
@@ -18739,18 +19445,33 @@ int wifi_setApSecurityPreSharedKey(int apIndex, char *preSharedKey)
             return RETURN_ERR;
         }
 
-	ret = qca_FileParamWrite(conf_file, params, 2);
-
-        if(ret == RETURN_ERR)
-        {
-           return RETURN_ERR;
+        ret = qca_GetCfg80211InterfaceName(apIndex, interface_name);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d Error getting interface name for ap Index:%d",
+                __func__, __LINE__, apIndex);
+            return RETURN_ERR;
         }
 
-        ret = qca_hostapdProcessUpdate(apIndex, conf_file, params, 2);
+        ret = qca_FileParamRead(conf_file, "ctrl_interface", ctrl_interface,
+                sizeof(ctrl_interface));
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error reading 'ctrl_interface' param "
+                    "from %s", conf_file);
+            return RETURN_ERR;
+        }
 
-        if(ret == RETURN_ERR)
-        {
-           return RETURN_ERR;
+        for (i = 0; i < params_count; i++) {
+            ret = qca_FileParamUpdate(conf_file, params[i].name, params[i].value);
+            if (ret == RETURN_ERR) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"Error updating %s to %s in %s", params[i].name,
+                    params[i].value , conf_file);
+                return RETURN_ERR;
+            }
+            if (exec_hostapd_cli_set(ctrl_interface, interface_name, params[i].name,
+                params[i].value) != RETURN_OK) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"%s : %d hostapd_cli set failed for %s",
+                    __func__, __LINE__, params[i].name);
+            }
         }
 
 	if (!g_reload_oneshot) {
@@ -18816,11 +19537,13 @@ int wifi_getApSecurityPreSharedKey(int apIndex, char *output_string)
 
 INT wifi_setRadioTrafficStatsMeasure(INT radioIndex, wifi_radioTrafficStatsMeasure_t *input_struct)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	char iface[MAX_BUF_SIZE] = {0};
 	int apIndex, ret = 0;
     int link;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,
 			radioIndex);
@@ -18854,11 +19577,10 @@ INT wifi_setRadioTrafficStatsMeasure(INT radioIndex, wifi_radioTrafficStatsMeasu
 		return RETURN_ERR;
 	}
 
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-set_traf_rate %d",
-			AP_PREFIX, apIndex, input_struct->radio_RadioStatisticsMeasuringRate);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-set_traf_rate",AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", input_struct->radio_RadioStatisticsMeasuringRate);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
@@ -18873,23 +19595,16 @@ INT wifi_setRadioTrafficStatsMeasure(INT radioIndex, wifi_radioTrafficStatsMeasu
 		return RETURN_ERR;
 	}
 
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-set_traf_int %d",
-			AP_PREFIX, apIndex, input_struct->radio_RadioStatisticsMeasuringInterval);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-set_traf_int", AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", input_struct->radio_RadioStatisticsMeasuringInterval);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -18933,7 +19648,11 @@ int wifi_getBasicTrafficStats(int apIndex,
 	snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d",AP_PREFIX, apIndex);
 
     fp = popen(cmd,"r");
-
+    if(fp == NULL)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: popen Exiting %s:%d",__func__, __LINE__);
+        return RETURN_ERR;
+    }
     while(!feof(fp))
     {
         fgets(cmd,sizeof(buf),fp);
@@ -19753,15 +20472,77 @@ void print_ssid(unsigned char *ie, int ielen, char *ssid_name) {
  * Recursively called for each SSID entry
  */
 
-/*
- * Adapted from iw
- * Copyright (c) 2007, 2008       Johannes Berg
- * Copyright (c) 2007             Andy Lutomirski
- * Copyright (c) 2007             Mike Kershaw
- * Copyright (c) 2008-2009        Luis R. Rodriguez
- *
- * Licensed under the ISC License */
+static int get_radio_index_from_freq(int freq) {
+    if (freq >= 2400 && freq <= 2500)
+        return wifi_radios.index_2g; // 2.4GHz
+    else if (freq >= 4900 && freq <= 5900)
+        return wifi_radios.index_5g; // 5GHz
+#if (MAX_NUM_RADIOS == 3)
+    else if (freq >= 5925 && freq <= 7125)
+        return wifi_radios.index_6g; // 6GHz
+#endif
+    else
+        return -1; // Unknown
+}
 
+static int get_ht_bw(uint8_t ht_info_byte) {
+
+    uint8_t chan_width = ht_info_byte & 0x03;
+    if (chan_width == 0 || chan_width == 2)
+        return 20;
+    else if (chan_width == 1 || chan_width == 3)
+        return 40;
+    else
+        return -1;
+}
+
+static int get_vht_bw(uint8_t vht_info_byte, uint8_t channel_center_seg1) {
+
+    switch (vht_info_byte) {
+        case 0: // Fallback to HT mode for deriving 20/40 Mhz
+            return -1;
+        case 1:
+            if (channel_center_seg1 == 0)
+                return 80;
+            else
+                return 160; // 80+80 or 160 will have non-zero channel center segment1
+        case 2:
+            return 160;
+        case 3:
+            return 160; // 80+80 treated as 160
+        default:
+            return -1;
+    }
+}
+
+static int get_he_bw(uint8_t he_info_byte) {
+
+    switch (he_info_byte & 0x03) {
+        case 0:
+            return 20;
+        case 1:
+            return 40;
+        case 2:
+            return 80;
+        case 3:
+            return 160;
+        default:
+            return -1;
+    }
+}
+
+// Only used to derive 320Mhz else fallback to HE BW
+static int get_eht_bw(uint8_t eht_info_byte) {
+
+    switch (eht_info_byte & 0x7) {
+        case 4:
+            return 320;
+        default:
+            return -1;
+    }
+}
+
+#if 0
 static int callback_dump(struct nl_msg *msg, void *arg) {
     struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
     char mac_addr[20];
@@ -19790,15 +20571,15 @@ static int callback_dump(struct nl_msg *msg, void *arg) {
     bool rsn_present = false;
     char ssid_name[128] = "\0";
 
-    int phymode = 0;
-    uint8_t ht_caps = 0x0;
-    int vht_width = -1;
-    int htop_mode = -1;
-    bool vht_present = false;
-    bool he_present = false;
-    bool eht_present = false;
-    bool htop_present = false;
-    bool extrate_present = false;
+    char phymode[MAX_BUF_SIZE] = {'\0'};
+    char bw_string[MAX_BUF_SIZE] = {'\0'};
+    int curr_bw = 0, ret = 0;
+    bool eht_ops_present = false, he_ops_present = false;
+    bool vht_ops_present = false, ht_ops_present = false;
+    bool eht_caps_present = false, he_caps_present = false;
+    bool vht_caps_present = false, ht_caps_present = false;
+    int eht_bw = -1, he_bw = -1, vht_bw = -1, ht_bw = -1;
+    bool cck_rate_present = false, ofdm_rate_present = false;
 
     scan_results *results = arg;
     if(results->count >=128) {
@@ -19852,6 +20633,7 @@ static int callback_dump(struct nl_msg *msg, void *arg) {
             uint8_t type = ie[0];
             uint8_t len = ie[1];
             uint8_t *data = ie + 2;
+            uint8_t subtype;
 
             if(ie[0] == 48) {
                 size = 0;
@@ -19972,40 +20754,67 @@ static int callback_dump(struct nl_msg *msg, void *arg) {
                         size += snprintf(supported_rates + size, MAX_BUF_SIZE - size, ", %d.%d Mbps",
                                                         r/2, 5*(r&1));
                     }
+
+                    if (r == 2 || r == 4 || r == 11 || r == 22)
+                        cck_rate_present = true;
+                    else if (r == 12 || r == 18 || r == 24 || r == 36 ||r == 48 || r == 72 || r == 96 || r == 108 )
+                        ofdm_rate_present = true;
+
                 }
             }
-
-            if(ie[0] == 45) {
-                //HT Capabilites
-                ht_caps = data[0] | (data[1] << 8);
-            }
-
-            if(ie[0] == 192) {
-                //VHT Opereations
-                vht_present = true;
-                vht_width = data[0];
-            }
-
-            if(ie[0] == 35) {
-                //HE Capabilites
-                he_present = true;
-            }
-
-            if(ie[0] == 107 || ie[0] == 108 || ie[0] == 106) {
-                //EHT and Multi Link (MLO)
-                eht_present = true;
-            }
-
-            //Incase of 2G
-            if(ie[0] == 61) {
-                //HT Operation
-                htop_present = true;
-                htop_mode = data[1] & 0x3;
-                }
 
             if(ie[0] == 50) {
-                //Extended rates present
-                extrate_present = true;
+                //Extended rates
+                size = 0;
+                for (i = 0; i < len; i++) {
+                    int r = data[i] & 0x7f;
+                    if (r == 2 || r == 4 || r == 11 || r == 22)
+                        cck_rate_present = true;
+                    else if (r == 12 || r == 18 || r == 24 || r == 36 ||r == 48 || r == 72 || r == 96 || r == 108 )
+                        ofdm_rate_present = true;
+                }
+            }
+
+            if((ie[0] == WLAN_HT_CAPS) && (len >= 2)) {
+                ht_caps_present = true;
+            }
+
+            if (ie[0] == WLAN_HT_OPS && len >= 2) {
+                ht_ops_present = true;
+                ht_bw = get_ht_bw(data[1]);
+            }
+
+            if (ie[0] == WLAN_VHT_CAPS && len >= 1)
+                vht_caps_present = true;
+
+            if (ie[0] == WLAN_VHT_OPS && len >= 1) {
+                vht_ops_present = true;
+                if (!(results->scan_result[index].nei_freq >= 2400 && results->scan_result[index].nei_freq <= 2500)) { // Avoid VHT BW in 2.4 GHz
+                    vht_bw = get_vht_bw(data[0], data[2]);
+                }
+            }
+
+            if (ie[0] == WLAN_EXTN_ELEM && len >= 1) {
+                uint8_t subtype = data[0];
+
+                if ((subtype == WLAN_HE_CAPS) && len >= 4)
+                    he_caps_present = true;
+                else if ((subtype == WLAN_HE_OPS) && len >= 4) {
+                    he_ops_present = true;
+                    if (results->scan_result[index].nei_freq >= 5925 && len >= 7) {
+                        uint8_t control = data[8];
+                        he_bw = get_he_bw(control); // For deriving [20-160MHz] BW 6GHz
+                    }
+                }
+                else if ((subtype == WLAN_EHT_CAPS) && len >= 4)
+                        eht_caps_present = true;
+                else if ((subtype == WLAN_EHT_OPS) && len >= 4) {
+                    eht_ops_present = true;
+                    if (results->scan_result[index].nei_freq >= 5925 && len >= 5) {
+                        uint8_t control = data[6];
+                        eht_bw = get_eht_bw(control); // For deriving 320MHz BW in 6GHz
+                    }
+                }
             }
 
 invalid_ie:
@@ -20015,143 +20824,86 @@ invalid_ie:
         }
     }
 
-    //IF 5G
-    if(results->band == wifi_radios.index_5g) {
-        if(ht_caps) {
-            if (ht_caps & WLAN_HTCAP_C_CHWIDTH40)
-                phymode = IEEE80211_MODE_11NA_HT40;
-            else
-                phymode = IEEE80211_MODE_11NA_HT20;
+    // Determine PHY mode and bandwidth
+    if(results->scan_result[index].nei_freq >= 2400 && results->scan_result[index].nei_freq <= 2500) {
+        if (eht_caps_present && eht_ops_present) {
+            strlcpy(phymode, "11beg", sizeof(phymode));
         }
-
-        if(vht_present) {
-            switch(vht_width) {
-                case 0:
-                    if (ht_caps & WLAN_HTCAP_C_CHWIDTH40)
-                        phymode = IEEE80211_MODE_11NA_HT40;
-                    else
-                        phymode = IEEE80211_MODE_11NA_HT20;
-                    break;
-                case 1:
-                    phymode = IEEE80211_MODE_11AC_VHT80;
-                    break;
-                case 2:
-                    phymode = IEEE80211_MODE_11AC_VHT160;
-                    break;
-                case 3:
-                    phymode = IEEE80211_MODE_11AC_VHT80_80;
-                    break;
-                default:
-                    phymode = IEEE80211_MODE_11AC_VHT20;
-                    break;
+        else if (he_caps_present && he_ops_present) {
+            strlcpy(phymode, "11axg", sizeof(phymode));
+        }
+        else if (ht_caps_present && ht_ops_present) {
+            strlcpy(phymode, "11ng", sizeof(phymode));
+        }
+        else {
+            if (cck_rate_present && ofdm_rate_present) {
+                strlcpy(phymode, "11g", sizeof(phymode));
             }
-        }
-
-        if(he_present) {
-            switch(phymode) {
-            case IEEE80211_MODE_11AC_VHT20:
-                phymode = IEEE80211_MODE_11AXA_HE20;
-                break;
-            case IEEE80211_MODE_11AC_VHT40:
-                phymode = IEEE80211_MODE_11AXA_HE40;
-                break;
-            case IEEE80211_MODE_11AC_VHT80:
-                phymode = IEEE80211_MODE_11AXA_HE80;
-                break;
-            case IEEE80211_MODE_11AC_VHT160:
-                phymode = IEEE80211_MODE_11AXA_HE160;
-                break;
-            case IEEE80211_MODE_11AC_VHT80_80:
-                phymode = IEEE80211_MODE_11AXA_HE80_80;
-                break;
-            default:
-                phymode = IEEE80211_MODE_11AXA_HE20;
-                break;
+            else if (cck_rate_present) {
+                strlcpy(phymode, "11b", sizeof(phymode));
             }
-        }
-
-        if(eht_present) {
-            switch (phymode) {
-                case IEEE80211_MODE_11AXA_HE20:
-                    phymode = IEEE80211_MODE_11BEA_EHT20;
-                    break;
-                case IEEE80211_MODE_11AXG_HE20:
-                    phymode = IEEE80211_MODE_11BEG_EHT20;
-                    break;
-                case IEEE80211_MODE_11AXA_HE40:
-                    phymode = IEEE80211_MODE_11BEA_EHT40;
-                    break;
-                case IEEE80211_MODE_11AXG_HE40:
-                    phymode = IEEE80211_MODE_11BEG_EHT40;
-                    break;
-                case IEEE80211_MODE_11AXA_HE80:
-                    phymode = IEEE80211_MODE_11BEA_EHT80;
-                    break;
-                case IEEE80211_MODE_11AXA_HE160:
-                    phymode = IEEE80211_MODE_11BEA_EHT160;
-                    break;
-                default:
-                    break;
+            else if (ofdm_rate_present) {
+                strlcpy(phymode, "11g", sizeof(phymode));
             }
-        }
-    } else if (results->band == wifi_radios.index_2g) {
-        //IF 2G
-        if(ht_caps) {
-            if(htop_present) {
-                switch(htop_mode) {
-                    case 0:
-                        phymode = IEEE80211_MODE_11NG_HT20;
-                        break;
-                    case 1:
-                        phymode = IEEE80211_MODE_11NG_HT40PLUS;
-                        break;
-                    case 3:
-                        phymode = IEEE80211_MODE_11NG_HT40MINUS;
-                        break;
-                    default:
-                        phymode = IEEE80211_MODE_11NG_HT20;
-                        break;
-                }
-            }
-        } else if (extrate_present) {
-            phymode = IEEE80211_MODE_11G;
+            curr_bw = 20;
         }
 
-        if(vht_present) {
-            switch(phymode) {
-                case IEEE80211_MODE_11NG_HT40PLUS:
-                    phymode = IEEE80211_MODE_11AC_VHT40PLUS;
-                    break;
-                case IEEE80211_MODE_11NG_HT40MINUS:
-                    phymode = IEEE80211_MODE_11AC_VHT40MINUS;
-                    break;
-                default:
-                    phymode = IEEE80211_MODE_11AC_VHT20;
-                    break;
-            }
+        // Assign BW based on HT operations as EHT, HE Operations doesnot have channel width set info
+        if (ht_ops_present && ht_bw != -1) // For HT, HE, EHT mode
+            curr_bw = ht_bw;
+        else if (curr_bw == 0)
+            curr_bw = 20; // Default BW
+    }
+    else if(results->scan_result[index].nei_freq >= 4900 && results->scan_result[index].nei_freq <= 5900) {
+        if (eht_caps_present && eht_ops_present) {
+            strlcpy(phymode, "11bea", sizeof(phymode));
+        }
+        else if (he_caps_present && he_ops_present) {
+            strlcpy(phymode, "11axa", sizeof(phymode));
+        }
+        else if (vht_caps_present && vht_ops_present) {
+            strlcpy(phymode, "11ac", sizeof(phymode));
+        }
+        else if (ht_caps_present && ht_ops_present) {
+            strlcpy(phymode, "11na", sizeof(phymode));
+        }
+        else {
+            strlcpy(phymode, "11a", sizeof(phymode));
+            curr_bw = 20;
         }
 
-        if(he_present) {
-            if (phymode == IEEE80211_MODE_11AC_VHT40PLUS ||
-                        phymode == IEEE80211_MODE_11NG_HT40PLUS)
-                phymode = IEEE80211_MODE_11AXG_HE40PLUS;
-            else if (phymode == IEEE80211_MODE_11AC_VHT40MINUS ||
-                        phymode == IEEE80211_MODE_11NG_HT40MINUS)
-                phymode = IEEE80211_MODE_11AXG_HE40MINUS;
-            else
-                phymode = IEEE80211_MODE_11AXG_HE20;
+        // Assign BW based on VHT and HT operations as EHT, HE Operations doesnot have channel width set info
+        if (vht_ops_present && vht_bw != -1) // For VHT, HE, EHT mode
+            curr_bw = vht_bw;
+        else if (ht_ops_present && ht_bw != -1) // For VHT (20,40Mhz) and HE mode
+            curr_bw = ht_bw; // Default BW for 11b, 11g
+        else if (curr_bw == 0)
+            curr_bw = 80; // Default BW
+    }
+#if (MAX_NUM_RADIOS == 3)
+    else if(results->scan_result[index].nei_freq >= 5925 && results->scan_result[index].nei_freq <= 7125) {
+        if (eht_caps_present && eht_ops_present) {
+            strlcpy(phymode, "11bea", sizeof(phymode));
+        }
+        else if (he_caps_present && he_ops_present) {
+            strlcpy(phymode, "11ax", sizeof(phymode));
+        }
+        else {
+            strlcpy(phymode, "11ax", sizeof(phymode));
         }
 
-        if(eht_present) {
-            if (phymode == IEEE80211_MODE_11AXG_HE40PLUS)
-                phymode = IEEE80211_MODE_11BEG_EHT40PLUS;
-            else if (phymode == IEEE80211_MODE_11AXG_HE40MINUS)
-                phymode = IEEE80211_MODE_11BEG_EHT40MINUS;
-            else
-                phymode = IEEE80211_MODE_11BEG_EHT20;
-        }
-    } else {
-        phymode = IEEE80211_MODE_AUTO;
+        /* Channel width set - 320MHz is present in EHT Operations
+        other BW should be derived using 6GHz Operation Information under HE Operations */
+        if(eht_ops_present && eht_bw != -1)
+            curr_bw = eht_bw;
+        else if(he_ops_present && he_bw != -1)
+            curr_bw = he_bw;
+        else if (curr_bw == 0)
+            curr_bw = 160; // Default BW
+    }
+#endif
+    else {
+        strlcpy(phymode, "Unknown", sizeof(phymode));
     }
 
     if(strlen(pairwise_cipher) > 1) {
@@ -20169,16 +20921,30 @@ invalid_ie:
 
     //Rates
     memcpy(results->scan_result[index].nei_transfer_rates, supported_rates, sizeof(results->scan_result[index].nei_transfer_rates));
+
     //Phymode
-    results->scan_result[index].nei_phymode = phymode;
+    memcpy(results->scan_result[index].nei_phymode, phymode, sizeof(results->scan_result[index].nei_phymode));
+
+    //Bandwidth
+    if (curr_bw == 0)
+        snprintf(bw_string, sizeof(bw_string), "Unknown");
+    else {
+        ret = snprintf(bw_string, sizeof(bw_string), "%dMHz", curr_bw);
+        if ((ret < 0) || (ret >= (int)sizeof(bw_string))) {
+            snprintf(bw_string, sizeof(bw_string), "Unknown");
+        }
+    }
+
+    memcpy(results->scan_result[index].nei_bandwidth, bw_string, sizeof(results->scan_result[index].nei_bandwidth));
     //Increment result count
     results->count += 1;
     return NL_SKIP;
 }
-// End of adapted code from iw
+#endif
 
 INT wifi_getNeighboringWiFiDiagnosticResult2(INT radioIndex, wifi_neighbor_ap2_t **neighbor_ap_array, unsigned int *output_array_size) // Tr181
 {
+#if 0
     wifi_neighbor_ap2_t *pt = NULL;
     char buf[GLOBAL_BUF_SIZE] = {0}, cmd[MAX_CMD_SIZE] = {0};
     int apIndex, index = 0, size = 0, ret = 0, i;
@@ -20190,17 +20956,19 @@ INT wifi_getNeighboringWiFiDiagnosticResult2(INT radioIndex, wifi_neighbor_ap2_t
     int err;
     int mode = -1;
     int if_index = -1; //if_nametoindex("ath1");
+    int scanned_ap_radio_index;
+    unsigned int res_count = 0, initial_scan_count = 0;
     scan_results scan_res;
 
     scan_res.done = 0;
-    scan_res.band = radioIndex;
+    scan_res.band = qca_getRadioIndexFromRDKIndex(radioIndex);
     scan_res.count = 0;
 
     wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d: Index: %d\n", __func__, __LINE__, radioIndex);
 
     if (!neighbor_ap_array || !output_array_size)
     {
-	nlmsg_free(msg);
+        nlmsg_free(msg);
         return RETURN_ERR;
     }
 
@@ -20273,12 +21041,20 @@ INT wifi_getNeighboringWiFiDiagnosticResult2(INT radioIndex, wifi_neighbor_ap2_t
     nl_socket_free(socket);
     wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Scan Count = %d", __func__, __LINE__, scan_res.count);
 
-    *output_array_size = scan_res.count;
+    initial_scan_count = scan_res.count;
 
-    *neighbor_ap_array = (wifi_neighbor_ap2_t *)calloc(*output_array_size, sizeof(wifi_neighbor_ap2_t));
+    *neighbor_ap_array = (wifi_neighbor_ap2_t *)calloc(initial_scan_count, sizeof(wifi_neighbor_ap2_t));
 
-    for (index = 0, pt = *neighbor_ap_array; index < *output_array_size; index++, pt++)
+    for (index = 0; index < initial_scan_count; index++)
     {
+
+        //Filter out results only for requested radio
+        scanned_ap_radio_index = get_radio_index_from_freq(scan_res.scan_result[index].nei_freq);
+        if(scanned_ap_radio_index != radioIndex)
+            continue; //skip this result
+
+        pt = &(*neighbor_ap_array)[res_count];
+
         mode = scan_res.scan_result[index].nei_phymode;
         //MAC ADDR
         strlcpy(pt->ap_BSSID, scan_res.scan_result[index].nei_bssid, sizeof(pt->ap_BSSID));
@@ -20310,17 +21086,23 @@ INT wifi_getNeighboringWiFiDiagnosticResult2(INT radioIndex, wifi_neighbor_ap2_t
         strlcpy(pt->ap_EncryptionMode, scan_res.scan_result[index].nei_encrpytion, sizeof(pt->ap_EncryptionMode));
 
         //Radio Frequency Band
-        if(radioIndex == wifi_radios.index_2g)
+        if(scan_res.scan_result[index].nei_freq >= 2400 && scan_res.scan_result[index].nei_freq <= 2500)
         {
                 strlcpy(pt->ap_OperatingFrequencyBand, "2.4GHz", sizeof(pt->ap_OperatingFrequencyBand));
         }
-        else if(radioIndex == wifi_radios.index_5g)
+        else if(scan_res.scan_result[index].nei_freq >= 4900 && scan_res.scan_result[index].nei_freq <= 5900)
         {
                 strlcpy(pt->ap_OperatingFrequencyBand, "5GHz", sizeof(pt->ap_OperatingFrequencyBand));
         }
-        else
+#if (MAX_NUM_RADIOS == 3)
+        else if(scan_res.scan_result[index].nei_freq >= 5925 && scan_res.scan_result[index].nei_freq <= 7125)
         {
                 strlcpy(pt->ap_OperatingFrequencyBand, "6GHz", sizeof(pt->ap_OperatingFrequencyBand));
+        }
+#endif
+        else
+        {
+                strlcpy(pt->ap_OperatingFrequencyBand, "Unknown", sizeof(pt->ap_OperatingFrequencyBand));
         }
 
         //Beacon Interval
@@ -20333,72 +21115,40 @@ INT wifi_getNeighboringWiFiDiagnosticResult2(INT radioIndex, wifi_neighbor_ap2_t
         strlcpy(pt->ap_SupportedDataTransferRates, scan_res.scan_result[index].nei_transfer_rates, sizeof(pt->ap_SupportedDataTransferRates));
 
         //Phymode related stuff
-        if (mode <= 8 || mode == 15 || mode == 22 || mode == 23 || mode == 33 || mode == 34)
-        {
-            strlcpy(pt->ap_OperatingChannelBandwidth, "20MHz",
-                    sizeof(pt->ap_OperatingChannelBandwidth));
-        }
-        else if ((mode > 8 && mode < 15) || (mode > 15 && mode <= 18) || (mode > 23 && mode <= 29) || (mode > 34 && mode <= 40))
-        {
-            strlcpy(pt->ap_OperatingChannelBandwidth, "40MHz",
-                    sizeof(pt->ap_OperatingChannelBandwidth));
-        }
-        else if (mode == 19 || mode == 21 || mode == 30 || mode == 32 || mode == 41)
-        {
-            strlcpy(pt->ap_OperatingChannelBandwidth, "80MHz",
-                    sizeof(pt->ap_OperatingChannelBandwidth));
-        }
-        else if (mode == 43)
-        {
-            strlcpy(pt->ap_OperatingChannelBandwidth, "320MHz",
-                    sizeof(pt->ap_OperatingChannelBandwidth));
-        }
-        else
-        {
-            strlcpy(pt->ap_OperatingChannelBandwidth, "160MHz",
-                    sizeof(pt->ap_OperatingChannelBandwidth));
-        }
-
-        if (mode == 1 || mode == 5)
-        {
-            strlcpy(pt->ap_OperatingStandards, "a", sizeof(pt->ap_OperatingStandards));
-        }
-        else if (mode == 2)
-        {
-            strlcpy(pt->ap_OperatingStandards, "b", sizeof(pt->ap_OperatingStandards));
-        }
-        else if (mode == 3 || mode == 6)
-        {
-            strlcpy(pt->ap_OperatingStandards, "g", sizeof(pt->ap_OperatingStandards));
-        }
-        else if (mode == 7 || mode == 9 || mode == 10 || mode == 14)
-        {
-            strlcpy(pt->ap_OperatingStandards, "na", sizeof(pt->ap_OperatingStandards));
-        }
-        else if (mode == 8 || mode == 11 || mode == 12 || mode == 13)
-        {
-            strlcpy(pt->ap_OperatingStandards, "ng", sizeof(pt->ap_OperatingStandards));
-        }
-        else if (mode > 21 && mode <= 32)
-        {
-            strlcpy(pt->ap_OperatingStandards, "ax", sizeof(pt->ap_OperatingStandards));
-        }
-        else if (mode > 32 && mode <= 43)
-        {
-            strlcpy(pt->ap_OperatingStandards, "be", sizeof(pt->ap_OperatingStandards)); 
-        }
-        else
-        {
-            strlcpy(pt->ap_OperatingStandards, "ac", sizeof(pt->ap_OperatingStandards));
-        }
-
+        strlcpy(pt->ap_OperatingChannelBandwidth, scan_res.scan_result[index].nei_bandwidth, sizeof(pt->ap_OperatingChannelBandwidth));
+        strlcpy(pt->ap_OperatingStandards, scan_res.scan_result[index].nei_phymode, sizeof(pt->ap_OperatingStandards));
         strlcpy(pt->ap_SupportedStandards, pt->ap_OperatingStandards, sizeof(pt->ap_SupportedStandards));
         strlcpy(pt->ap_BasicDataTransferRates, "1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48, 54", sizeof(pt->ap_BasicDataTransferRates));
 
         //Channel Utilization
         pt->ap_ChannelUtilization = 0; // Not supported
+        res_count++;
     }
 
+    if (res_count == 0) {
+        if (*neighbor_ap_array) {
+            free(*neighbor_ap_array);
+            *neighbor_ap_array = NULL;
+        }
+        *output_array_size = 0;
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "No neighbour APs detected\n");
+        return RETURN_OK;
+    }
+
+    wifi_neighbor_ap2_t *temp = (wifi_neighbor_ap2_t *)realloc(*neighbor_ap_array, res_count * sizeof(wifi_neighbor_ap2_t));
+    if (!temp) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Memory reallocation failed for neighbor_ap_array\n");
+        if (*neighbor_ap_array) {
+            free(*neighbor_ap_array);
+            *neighbor_ap_array = NULL;
+        }
+        *output_array_size = 0;
+        return RETURN_ERR;
+    }
+
+    *neighbor_ap_array = temp;
+    *output_array_size = res_count;
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
     return RETURN_OK;
 }
@@ -20410,6 +21160,8 @@ INT wifi_getApBasicAuthenticationMode(INT apIndex, CHAR *authMode)
     char buf[MAX_BUF_SIZE] = {0};
     char securityType[MAX_BUF_SIZE] = {0};
     int ret;
+    char rsno_buf[MAX_BUF_SIZE] = {0};
+    char rsno2_buf[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d\n",__func__, __LINE__,
                        apIndex);
@@ -20448,8 +21200,21 @@ INT wifi_getApBasicAuthenticationMode(INT apIndex, CHAR *authMode)
     {
         return RETURN_ERR;
     }
-    if(strncmp(buf, "WPA-PSK", sizeof(buf)) == 0)
-    {
+    if (qca_FileParamRead(conf_file, "rsn_override_key_mgmt", rsno_buf,
+        sizeof(rsno_buf)) == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d RSN Overriding not found",
+            __func__, __LINE__);
+    }
+    if (qca_FileParamRead(conf_file, "rsn_override_key_mgmt_2", rsno2_buf,
+        sizeof(rsno2_buf)) == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d RSN Overriding 2 not found",
+            __func__, __LINE__);
+    }
+    if ((strncmp(rsno_buf, "SAE", strlen("SAE")) == 0) ||
+        (strncmp(rsno2_buf, "SAE-EXT-KEY", strlen("SAE-EXT-KEY")) == 0)) {
+            strlcpy(authMode, "SAECompatibleAuthentication",
+                strlen("SAECompatibleAuthentication")+1);
+    } else if(strncmp(buf, "WPA-PSK", sizeof(buf)) == 0) {
         strlcpy(authMode, "SharedAuthentication",
                 strlen("SharedAuthentication")+1);
     }
@@ -20866,7 +21631,7 @@ int wifi_createHostApdConfig(int apIndex, unsigned char createWpsCfg)
 	}
 	return RETURN_OK;
 }
-
+#if 0
 static INT getAssociatedDeviceMaxTxRxRate(INT apIndex, wifi_associated_dev3_t *dev, struct ieee80211req_sta_info *info)
 {
        unsigned int tx_chain, rx_chain;
@@ -21304,11 +22069,13 @@ static INT getAssociatedDeviceMaxTxRxRate(INT apIndex, wifi_associated_dev3_t *d
 
        return RETURN_OK;
 }
+#endif
 
 
 INT getInstantaneousNoiseFloor(INT apIndex, INT *output)
 {
         INT status = RETURN_OK;
+#if 0
         char cmd[64] = {0};
         char buf[1024];
         char substr[64] = {0};
@@ -21342,12 +22109,13 @@ INT getInstantaneousNoiseFloor(INT apIndex, INT *output)
         *output = get_channf;
 
         wifi_hal_dbg_print(WIFI_HAL_ERR,"output = %d\n", *output);
-
+#endif
 	return status;
 }
 
 INT wifi_getApAssociatedDeviceStatistics(INT apIndex, wifi_associated_dev3_t *dev)
 {
+#if 0
        struct iwreq iwr;
        int sock;
        struct ieee80211req_sta_stats stats = {0};
@@ -21386,7 +22154,7 @@ INT wifi_getApAssociatedDeviceStatistics(INT apIndex, wifi_associated_dev3_t *de
        dev->cli_RetryCount = ns->ns_retry_count;
        dev->cli_FailedRetransCount = ns->ns_failed_retry_count;
        dev->cli_MultipleRetryCount = ns->ns_multiple_retry_count;
-
+#endif
        return RETURN_OK;
 }
 
@@ -21451,6 +22219,7 @@ INT wifi_getApAssociatedDeviceCapableSpatialStream(int apIndex, char *clientMacA
 
 INT wifi_getApAssociatedClientDiagnosticResult(INT apIndex, char *mac_addr, wifi_associated_dev3_t *dev_conn)
 {
+#if 0
 	int ret = 0;
 	int num_devices = 0;
 	FILE *fp;
@@ -21717,6 +22486,7 @@ INT wifi_getApAssociatedClientDiagnosticResult(INT apIndex, char *mac_addr, wifi
 		}
 	}
 	free(listing);
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Exiting ",__func__,__LINE__);
 	return RETURN_OK;
 }
@@ -21727,13 +22497,13 @@ int wifi_getApAssociatedDeviceDiagnosticResult(int apIndex, wifi_associated_dev_
 	char buf[MAX_CMD_SIZE] = {0};
 	int num_of_client = 0;
 	char mac[20] = {0};
-	char Band_width[10] = {0};
+    char Band_width[MAX_CMD_SIZE] = {0};
 	char *ipaddr = NULL;
 	int ret = 0;
 	int ctrl_interface = 0;
-	int Auth_Attempt,Auth_Success;
+	int Auth_Attempt = 0,Auth_Success = 0;
 	unsigned int Rx_Retries,Tx_Retries;
-	unsigned int get_nss;
+	unsigned int get_nss = 0;
 	int i=0;
 	FILE *fp = NULL;
 
@@ -21765,7 +22535,11 @@ int wifi_getApAssociatedDeviceDiagnosticResult(int apIndex, wifi_associated_dev_
 	*output_array_size = atoi(buf);
 	num_of_client = atoi(buf);
 	cli_stats = (wifi_associated_dev_t *)malloc( num_of_client * sizeof(wifi_associated_dev_t));
-
+        if(cli_stats == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d\n",__func__, __LINE__);
+            return RETURN_ERR;
+        }
 	*associated_dev_array = cli_stats;
 
 	for(int num = 0 ; num < num_of_client; ++num)
@@ -21794,7 +22568,7 @@ int wifi_getApAssociatedDeviceDiagnosticResult(int apIndex, wifi_associated_dev_
 		// get Operating Channel Bandwidth
 		memset(cmd, 0, sizeof(cmd));
 		memset(buf, 0, sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg show | grep  nl80211-phyMode-%s%d-mode= | cut -d '=' -f2 | cut -b 6-", AP_PREFIX, apIndex);
+		snprintf(cmd, sizeof(cmd), "qc-config show | grep  nl80211-phyMode-%s%d-mode= | cut -d '=' -f2 | cut -b 6-", AP_PREFIX, apIndex);
 		ret = _syscmd(cmd, buf, sizeof(buf));
 		if((ret !=0) && (strlen(buf) == 0))
 		{
@@ -21956,6 +22730,13 @@ int wifi_getApAssociatedDeviceDiagnosticResult(int apIndex, wifi_associated_dev_
 		memset(buf, 0, sizeof(buf));
 		snprintf(cmd, sizeof(cmd), "apstats -r -i wifi%d", ctrl_interface);
 		fp = popen(cmd,"r");
+        if (fp == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s Failed",__func__, __LINE__, cmd);
+            free(cli_stats);
+            cli_stats = NULL;
+            return RETURN_ERR;
+        }
 		while(!feof(fp))
 		{
 			fgets(cmd,sizeof(buf),fp);
@@ -22062,6 +22843,7 @@ int wifi_getApAssociatedDeviceDiagnosticResult(int apIndex, wifi_associated_dev_
 
 int wifi_getApAssociatedDeviceDiagnosticResult2(int apIndex, wifi_associated_dev2_t **associated_dev_array, unsigned int *output_array_size)
 {
+#if 0
     int ret = 0;
     int num_devices = 0;
     char buf[MAX_BUF_SIZE] = {0};
@@ -22124,8 +22906,12 @@ int wifi_getApAssociatedDeviceDiagnosticResult2(int apIndex, wifi_associated_dev
         //Retransmissions | Tx Retries
         memset(cmd, 0, sizeof(cmd));
         memset(buf, 0, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "iw dev %s station get %s | grep \"tx retries\" | cut -d ':' -f2 | cut -b 2-",ifname,ntoa);
-        ret = _syscmd(cmd, buf, sizeof(buf));
+	/*
+	 * apstats command to be used for getting retransmission count as
+	 * iw dev command support is not available for 11be client connections.
+	 */
+	snprintf(cmd, sizeof(cmd),"apstats -s -m %s | grep \"MSDU: Tx retry count\" |awk -F'= ' '{print $2}'",ntoa);
+	ret = _syscmd(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0)) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             free(*associated_dev_array);
@@ -22251,12 +23037,14 @@ int wifi_getApAssociatedDeviceDiagnosticResult2(int apIndex, wifi_associated_dev
     }
 
     free(listing);
+#endif
     wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Exiting\n", __func__, __LINE__);
     return RETURN_OK;
 }
 
 INT wifi_getApAssociatedDeviceDiagnosticResult3(INT apIndex, wifi_associated_dev3_t **associated_dev_array, unsigned int *output_array_size)
 {
+#if 0
 	int ret = 0;
 	int num_devices = 0;
 	FILE *fp;
@@ -22359,7 +23147,7 @@ wifi_getAPConnectedClientsList			free(listing);
 		memset(cmd, 0, sizeof(cmd));
 		memset(buf, 0, sizeof(buf));
 
-		snprintf(cmd, sizeof(cmd), "iw dev %s station get %s | grep signal | cut -d ':' -f2 | cut -b 4- | cut -d ' ' -f1",ifname,ntoa);
+		 snprintf(cmd, sizeof(cmd), "wlanconfig %s list sta  %s | grep  %s  | cut -b 43- | cut -b -3",ifname,ntoa,ntoa);
 		ret = _syscmd(cmd, buf, sizeof(buf));
 		if ((ret != 0) && (strlen(buf) == 0))
 		{
@@ -22549,6 +23337,7 @@ wifi_getAPConnectedClientsList			free(listing);
 		(*associated_dev_array)[num].cli_AuthenticationState = 1;
 	}
 	free(listing);
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Exiting\n", __func__, __LINE__);
 	return RETURN_OK;
 }
@@ -22678,6 +23467,7 @@ int wifi_getInterworkingAccessNetworkType(int apIndex, unsigned int *output_uint
 
 INT wifi_getNeighborReportActivation(unsigned int apIndex, BOOL *activate)
 {
+#if 0
         char cmd[MAX_CMD_SIZE];
         int get_value = 0;
         int ret;
@@ -22707,7 +23497,7 @@ INT wifi_getNeighborReportActivation(unsigned int apIndex, BOOL *activate)
         }
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d get NeighborReport:get_value : %d success \n",__func__,__LINE__,get_value);
         *activate = get_value;
-
+#endif
         return RETURN_OK;
 }
 
@@ -22745,7 +23535,11 @@ INT wifi_getVAPTelemetry(unsigned int apIndex, wifi_VAPTelemetry_t *telemetry)
                 snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d",AP_PREFIX, apIndex);
         }
         fp = popen(cmd,"r");
-
+        if (fp == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s Failed",__func__, __LINE__, cmd);
+            return RETURN_ERR;
+        }
         while(!feof(fp)){
                 fgets(cmd,sizeof(buf),fp);
 
@@ -22873,6 +23667,7 @@ int wifi_setInterworkingAccessNetworkType(int apIndex, int accessNetworkType)
 
 INT wifi_setNeighborReportActivation(unsigned int apIndex, BOOL activate)
 {
+#if 0
         char cmd[MAX_CMD_SIZE];
         int ret;
         int link;
@@ -22899,7 +23694,7 @@ INT wifi_setNeighborReportActivation(unsigned int apIndex, BOOL activate)
         }
         wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set  set NeighborReport:activate  : %d success \n",__func__,__LINE__,activate);
 
-
+#endif
         return RETURN_OK;
 
 }
@@ -23020,6 +23815,7 @@ INT wifi_startNeighborScan(INT apIndex, wifi_neighborScanMode_t scan_mode, INT d
 
 INT wifi_startNeighborScan(INT apIndex, wifi_neighborScanMode_t scan_mode, INT dwell_time, unsigned int chan_num, unsigned int *chan_list)
 {
+#if 0
     struct trigger_results results = { .done = 0, .aborted = 0 };
     struct nl_msg *msg;
     struct nl_cb *cb;
@@ -23178,7 +23974,7 @@ INT wifi_startNeighborScan(INT apIndex, wifi_neighborScanMode_t scan_mode, INT d
     }
     // Sometimes scan will be in progress. In those scenarios, it will not trigger a follow up
     // scan and instead skip. Scan is only trigger when there is no scan already in progress
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Finished scan\n", __func__, __LINE__);
     return RETURN_OK;
 }
@@ -23366,6 +24162,7 @@ int wifi_getRadioDCSScanTime(int radioIndex, int *output_interval_seconds, int *
 
 int wifi_getRadioDfsSupport(int radioIndex, BOOL *output_bool)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int apIndex;
@@ -23402,7 +24199,7 @@ int wifi_getRadioDfsSupport(int radioIndex, BOOL *output_bool)
                 *output_bool = FALSE;
 
 
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -23437,52 +24234,165 @@ int wifi_pushRadioChannel2(int radioIndex, unsigned int channel, unsigned int ch
         return RETURN_ERR;
 }
 
+static int qca_set_acs_ctrl_flag(char* radio, int flag)
+{
+#if 0
+    int ret;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_CTRLFLAG;
+    int get_buf = 0;
+
+    if((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, radio,
+        MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION,
+        QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &get_buf, sizeof(get_buf))) < 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Get ACS Ctrl flag failed"
+        " %d", __func__, __LINE__, get_buf);
+        return RETURN_ERR;
+    }
+    if (get_buf != flag) {
+        if((ret=send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, radio,
+            MLO_INVALID_LINK_ID,param,QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
+            QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &flag, sizeof(flag))) < 0) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set ACS Ctrl flag"
+            ": %d failed",__func__,__LINE__,flag);
+            return RETURN_ERR;
+        }
+        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d set ACS Ctrl flag : "
+            "%d success",__func__,__LINE__, flag);
+    }
+    wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d set ACS Ctrl flag [old=%d  new=%d]",
+        __func__,__LINE__, get_buf, flag);
+#endif
+    return RETURN_OK;
+}
+
+static int qca_set_acs_scantime(char* radio, ULONG seconds)
+{
+#if 0
+    int ret;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_SCANTIME;
+    ULONG get_sec;
+
+    if ((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, radio,
+        MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION,
+        QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &get_sec, sizeof(get_sec))) < 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Get ACS_SCANTIME :"
+        " %lu failed", __func__, __LINE__, get_sec);
+        return RETURN_ERR;
+    }
+    if (get_sec != seconds) {
+        if((ret=send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, radio,
+            MLO_INVALID_LINK_ID,param, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
+            QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &seconds, sizeof(seconds))) < 0) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d set ACS_SCANTIME"
+            ": %d failed", __func__, __LINE__, seconds);
+            return RETURN_ERR;
+        }
+        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d set ACS_SCANTIME : "
+            "%lu success", __func__, __LINE__, seconds);
+    }
+    wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d set ACS_SCANTIME [old=%d  new=%d]",
+        __func__, __LINE__, get_sec, seconds);
+#endif
+    return RETURN_OK;
+}
+
+static int qca_set_acs_bkscan(char *radio, int enable)
+{
+#if 0
+    int ret;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_ENABLE_BK_SCANTIMEREN;
+    int get_buf;
+
+    if ((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, radio,
+        MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION,
+        QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &get_buf, sizeof(get_buf))) < 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Get BK_SCANTIMEREN :"
+        " %d failed", __func__, __LINE__, get_buf);
+        return RETURN_ERR;
+    }
+    if (get_buf != enable) {
+        if ((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, radio,
+            MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
+            QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &enable, sizeof(enable))) < 0) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set  RadioAutoChannel"
+            "RefreshPeriod : %d failed", __func__, __LINE__, enable);
+            return RETURN_ERR;
+        }
+        wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d set BK_SCANTIMEREN : "
+            "%d success", __func__, __LINE__, enable);
+    }
+    wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d set ACS_ENABLE_BK_SCANTIMEREN [old=%d  new=%d]",
+        __func__,__LINE__, get_buf, enable);
+#endif
+    return RETURN_OK;
+}
+
 INT wifi_setRadioAutoChannelRefreshPeriod(INT radioIndex, ULONG seconds)
 {
 
-	char cmd[MAX_CMD_SIZE];
-	int ret;
-	BOOL value;
-	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_CTRLFLAG;
-	int param1 = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_ENABLE_BK_SCANTIMEREN;
-	int param2 = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_ACS_SCANTIME;
+    char cmd[MAX_CMD_SIZE];
+    char buf[MAX_BUF_SIZE] = {0};
+    int value;
+    char setValue[MAX_BUF_SIZE] = {0};
 
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d",__func__, __LINE__,
+            radioIndex);
 
-	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,
-			radioIndex);
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
 
-	radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+    if (radioIndex == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid radioIndex=%d",
+            __func__,__LINE__, radioIndex);
+        return RETURN_ERR;
+    }
+    if (seconds > 0) {
+        value = 1;
+    } else {
+        value = 0;
+    }
 
-	if(radioIndex == RETURN_ERR)
-	{
-		return RETURN_ERR;
-	}
-	if(seconds > 0)
-		value = 1;
-	else
-		value = 0;
+    snprintf(cmd, sizeof(cmd), "%s%d", RADIO_PREFIX, radioIndex);
 
-	snprintf(cmd, sizeof(cmd), "%s%d", RADIO_PREFIX, radioIndex);
+    if (qca_set_acs_ctrl_flag(cmd, value) != RETURN_OK ) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set ACS_CTRLFLAG failed",
+            __func__, __LINE__ );
+        return RETURN_ERR;
+    }
 
-	if((ret=send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx,cmd,MLO_INVALID_LINK_ID,param,QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS,&value,sizeof(value))) < 0){
-		wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set  RadioAutoChannelRefreshPeriod : %d faild \n",__func__,__LINE__,value);
-		return RETURN_ERR;
-	}
-	wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set   RadioAutoChannelRefreshPeriod  : %d success \n",__func__,__LINE__,value);
-	if((ret=send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx,cmd,MLO_INVALID_LINK_ID,param1,QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS,&value,sizeof(value))) < 0){
-		wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set  RadioAutoChannelRefreshPeriod : %d faild \n",__func__,__LINE__,value);
-		return RETURN_ERR;
-	}
-	wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set   RadioAutoChannelRefreshPeriod : %d success \n",__func__,__LINE__,value);
-	if((ret=send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx,cmd,MLO_INVALID_LINK_ID,param2,QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS,&seconds,sizeof(seconds))) < 0){
-		wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set  RadioAutoChannelRefreshPeriod : %d faild \n",__func__,__LINE__,seconds);
-		return RETURN_ERR;
-	}
-	wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set   RadioAutoChannelRefreshPeriod : %d success \n",__func__,__LINE__,seconds);
-	return RETURN_OK;
+    if (value) {
+        if (qca_set_acs_scantime(cmd, seconds) != RETURN_OK ) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set ACS_SCANTIME failed",
+                __func__, __LINE__ );
+            return RETURN_ERR;
+        }
+        if (qca_set_acs_bkscan(cmd, value) != RETURN_OK ) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set ACS_BKSCAN failed",
+                __func__, __LINE__ );
+            return RETURN_ERR;
+        }
+    } else {
+        if (qca_set_acs_bkscan(cmd, value) != RETURN_OK ) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set ACS_BKSCAN failed",
+                __func__, __LINE__ );
+            return RETURN_ERR;
+        }
+        if (qca_set_acs_scantime(cmd, seconds) != RETURN_OK ) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d set ACS_SCANTIME failed",
+                __func__, __LINE__ );
+            return RETURN_ERR;
+        }
+    }
+
+    snprintf(cmd, sizeof(cmd), "acs_refresh-%s%d", RADIO_PREFIX, radioIndex);
+    snprintf(setValue, sizeof(setValue), "%lu", seconds);
+    if ( qcconfig_set_param(cmd, setValue) != 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d CMD: %s Failed",
+             __func__, __LINE__, cmd);
+        return RETURN_ERR;
+    }
+
+    return RETURN_OK;
 }
-
-
 
 int wifi_setRadioDCSChannelPool(int radioIndex, char *pool)
 {
@@ -23632,7 +24542,7 @@ INT wifi_getApAssociatedDeviceStats(INT apIndex, mac_address_t *clientMacAddress
         int ret = 0;
         FILE *fp = NULL;
         volatile int j=0,i_Value=1;
-        unsigned long long Rx_Retries,Tx_Retries;
+        unsigned long long Rx_Retries = 0,Tx_Retries;
         unsigned char *mac;
         int be_enabled;
         char ifname[MAX_BUF_SIZE] = {0};
@@ -23652,11 +24562,16 @@ INT wifi_getApAssociatedDeviceStats(INT apIndex, mac_address_t *clientMacAddress
         be_enabled = qca_Is11beEnabled(radioIndex);
 
         mac = clientMacAddress;
-        snprintf(mac_str, sizeof(mac_str), "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+        snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
         memset(cmd, 0, sizeof(cmd));
         memset(buf, 0, sizeof(buf));
         snprintf(cmd, sizeof(cmd), "apstats -s -m %s" ,mac_str);
         fp = popen(cmd,"r");
+        if (fp == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Executing %s Failed",__func__, __LINE__, cmd);
+            return RETURN_ERR;
+        }
         be_enabled = qca_Is11beEnabled(radioIndex);
 
         while(!feof(fp))
@@ -23693,38 +24608,54 @@ INT wifi_getApAssociatedDeviceStats(INT apIndex, mac_address_t *clientMacAddress
         }
         Tx_Retries = atoi(buf);
         dev_stats->cli_tx_retries = (Rx_Retries + Tx_Retries);
-        for (i_Value = 1; i_Value <= 4; i_Value++) {
-                memset(cmd, 0, sizeof(cmd));
-                memset(buf, 0, sizeof(buf));
+        if(be_enabled)
+        {
+            snprintf(cmd, sizeof(cmd),"wlanconfig %s link_id %d list sta | grep -i %s",ifname, qca_GetHwLinkId(radioIndex), mac_str);
+        }
+        else
+        {
+            snprintf(cmd, sizeof(cmd),"wlanconfig %s list sta | grep -i %s",ifname, mac_str);
+        }
+        ret = _syscmd(cmd, buf, sizeof(buf));
+        if ((ret != 0) && (strlen(buf) == 0))
+        {
+            // MAC not found or command failed
+            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+            return RETURN_ERR;
+        }
+        for (i_Value = 1; i_Value <= 4; i_Value++)
+        {
+            memset(cmd, 0, sizeof(cmd));
+            memset(buf, 0, sizeof(buf));
 
-                if(be_enabled){
-                        snprintf(cmd, sizeof(cmd), "wifitool %s link_id %d get_last_ack_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname, qca_GetHwLinkId(radioIndex), mac_str, i_Value);
-                }
-                else {
-                        snprintf(cmd, sizeof(cmd), "wifitool %s get_last_ack_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname,  mac_str, i_Value);
-                }
+            if(be_enabled){
+                    snprintf(cmd, sizeof(cmd), "wifitool %s link_id %d get_last_ack_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname, qca_GetHwLinkId(radioIndex), mac_str, i_Value);
+            }
+            else {
+                    snprintf(cmd, sizeof(cmd), "wifitool %s get_last_ack_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname,  mac_str, i_Value);
+            }
 
-                ret = _syscmd(cmd, buf,sizeof(buf));
-                if((ret !=0) && (strlen(buf) == 0)) {
-                        return RETURN_ERR;
+            ret = _syscmd(cmd, buf,sizeof(buf));
+            if((ret !=0) && (strlen(buf) == 0)) {
+                    return RETURN_ERR;
 
-                }
-	        dev_stats->cli_rssi_ack.rssi[j] = (UCHAR)strtoul(buf, NULL, 10);
-                memset(cmd, 0, sizeof(cmd));
-                memset(buf, 0, sizeof(buf));
-                if(be_enabled) {
-                        snprintf(cmd, sizeof(cmd), "wifitool %s link_id %d get_last_beacon_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname, qca_GetHwLinkId(radioIndex), mac_str,i_Value);
-                }
-                else {
-                        snprintf(cmd, sizeof(cmd), "wifitool %s get_last_beacon_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname, mac_str,i_Value);
-                }
+            }
+            dev_stats->cli_rssi_ack.rssi[j] = (UCHAR)strtoul(buf, NULL, 10);
+            memset(cmd, 0, sizeof(cmd));
+            memset(buf, 0, sizeof(buf));
+            if(be_enabled) {
+                    snprintf(cmd, sizeof(cmd), "wifitool %s link_id %d get_last_beacon_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname, qca_GetHwLinkId(radioIndex), mac_str,i_Value);
+            }
+            else {
+                    snprintf(cmd, sizeof(cmd), "wifitool %s get_last_beacon_rssi %s | grep -E '^%d ' | awk '{print $2}'",ifname, mac_str,i_Value);
+            }
 
-                ret = _syscmd(cmd, buf,sizeof(buf));
-                if((ret !=0) && (strlen(buf) == 0)) {
-                        return RETURN_ERR;
-                }
-		dev_stats->cli_rssi_bcn.rssi[j] = (UCHAR)strtoul(buf, NULL, 10);
-                j++;
+            ret = _syscmd(cmd, buf,sizeof(buf));
+            if((ret !=0) && (strlen(buf) == 0)) {
+                    return RETURN_ERR;
+            }
+            dev_stats->cli_rssi_bcn.rssi[j] = (UCHAR)strtoul(buf, NULL, 10);
+            j++;
         }
         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
         return RETURN_OK;
@@ -23767,6 +24698,7 @@ int wifi_reset()
     BOOL output_bool;
     char buf[MAX_BUF_SIZE] ={0};
     char cmd[MAX_CMD_SIZE] = {0};
+    char value[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
 
@@ -23824,16 +24756,11 @@ int wifi_reset()
             continue;
         }
 
-        snprintf(cmd,sizeof(cmd), "syscfg set radio_reset_count %s%d %d",
-                 AP_PREFIX,apIndex,count);
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
-        {
-            return RETURN_ERR;
-        }
+	snprintf(cmd,sizeof(cmd), "radio_reset_count %s%d", AP_PREFIX,apIndex);
+        snprintf(value, sizeof(value), "%d", count);
+        ret = qcconfig_set_param(cmd, value);
+        if (ret != 0)
 
-        ret = _syscmd("syscfg commit", buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0))
         {
             return RETURN_ERR;
         }
@@ -23843,8 +24770,205 @@ int wifi_reset()
     return RETURN_OK;
 }
 
+int qca_copyDefConfigFromSyscfg_forAp(int apIndex)
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    char def_file[MAX_BUF_SIZE] = "/tmp/def_file.txt";
+    char syscfg[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d\n", __func__, __LINE__);
+
+    snprintf(cmd, sizeof(cmd), "cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep -w ath%d > %s", apIndex, def_file);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    FILE *fp = fopen(def_file, "r");
+    if(fp == NULL)
+    {
+       return RETURN_ERR;
+    }
+
+    while( fgets(syscfg, sizeof(syscfg) , fp) != NULL )
+    {
+        snprintf(cmd,sizeof(cmd),"qc-config set %s",
+                 syscfg);
+        ret = _syscmd(cmd, buf, sizeof(buf));
+        if ((ret != 0) && (strlen(buf) == 0))
+        {
+             fclose(fp);
+             snprintf(cmd,sizeof(cmd),"rm -rf /tmp/def_file.txt",
+                      cmd);
+             ret = _syscmd(cmd, buf, sizeof(buf));
+             if ((ret != 0) && (strlen(buf) == 0))
+             {
+                  return RETURN_ERR;
+             }
+            return RETURN_ERR;
+        }
+    }
+
+    fclose(fp);
+
+    snprintf(cmd,sizeof(cmd),"rm -rf /tmp/def_file.txt",
+             cmd);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+         return RETURN_ERR;
+    }
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
+}
+
+int wifi_resetforap(int apIndex)
+{
+        char cmd[MAX_CMD_SIZE] = {0};
+        char buf[MAX_BUF_SIZE] = {0};
+        int ret = 0;
+
+        ret = qca_copyDefConfigFromSyscfg_forAp(apIndex);
+        if(ret == RETURN_ERR)
+        {
+                return RETURN_ERR;
+        }
+
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, apIndex);
+
+        if(!isValidAPIndex(apIndex))
+        {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"%s Invalid AP Index value \n",__func__);
+                return RETURN_ERR;
+        }
+
+        ret = qca_prepareHostapdConf(apIndex);
+        if(ret == RETURN_ERR)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"\n[%s]: Error preparing Hostapd Conf for ""Interface : %s%d\n", __func__, AP_PREFIX, apIndex);
+        }
+
+        ret = qca_copyDefConfigFromSyscfg_forAp(apIndex);
+        if(ret == RETURN_ERR)
+        {
+                wifi_hal_dbg_print(WIFI_HAL_ERR,"\n[%s]: Error preparing Hostapd Conf for ""Interface : %s%d\n", __func__, AP_PREFIX, apIndex);
+        }
+        return RETURN_OK;
+}
+
+int wifi_resetforradio(int radioIndex)
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    char def_file[MAX_BUF_SIZE] = "/tmp/def_file.txt";
+    char syscfg[MAX_BUF_SIZE] = {0};
+    int i, ret = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d:%d\n", __func__, __LINE__, radioIndex);
+
+    snprintf(cmd, sizeof(cmd), "cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep wifi%d > %s", radioIndex, def_file);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    if (radioIndex == wifi_radios.index_2g)
+    {
+        for (i = 0; i < ARRAY_SZ_2G; i++)
+        {
+	    snprintf(cmd, sizeof(cmd), "cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep -w ath%d >> %s", VAP_RADIO_2G[i], def_file);
+	    ret = _syscmd(cmd, buf, sizeof(buf));
+	    if ((ret != 0) && (strlen(buf) == 0))
+	    {
+		wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error copying default config for VAP %d\n", __func__, VAP_RADIO_2G[i]);
+                continue;
+	    }
+        }
+    }
+    else if (radioIndex == wifi_radios.index_5g)
+    {
+        for (i = 0; i < ARRAY_SZ_5G; i++)
+        {
+	     snprintf(cmd, sizeof(cmd), "cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep -w ath%d >> %s", VAP_RADIO_5G[i], def_file);
+            ret = _syscmd(cmd, buf, sizeof(buf));
+            if ((ret != 0) && (strlen(buf) == 0))
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error copying default config for VAP %d\n", __func__, VAP_RADIO_5G[i]);
+                continue;
+            }
+        }
+    }
+#if (MAX_NUM_RADIOS == 3)
+    else if (radioIndex == wifi_radios.index_6g)
+    {
+        for (i = 0; i < ARRAY_SZ_6G; i++)
+        {
+	     snprintf(cmd, sizeof(cmd), "cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep -w ath%d >> %s", VAP_RADIO_6G[i], def_file);
+            ret = _syscmd(cmd, buf, sizeof(buf));
+            if ((ret != 0) && (strlen(buf) == 0))
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error copying default config for VAP %d\n", __func__, VAP_RADIO_6G[i]);
+                continue;
+            }
+        }
+    }
+#endif
+
+    snprintf(cmd, sizeof(cmd),"awk '/wifi%d-ppe_vp/ {gsub(/[$,]/, \"\"); gsub(/=/, \" \"); print}' /nvram/config.db >> %s",radioIndex, def_file);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    FILE *fp = fopen(def_file, "r");
+    if(fp == NULL)
+    {
+       return RETURN_ERR;
+    }
+
+    while( fgets(syscfg, sizeof(syscfg) , fp) != NULL )
+    {
+        snprintf(cmd,sizeof(cmd),"qc-config set %s",
+                 syscfg);
+        ret = _syscmd(cmd, buf, sizeof(buf));
+        if ((ret != 0) && (strlen(buf) == 0))
+        {
+             fclose(fp);
+             snprintf(cmd,sizeof(cmd),"rm -rf /tmp/def_file.txt",
+                      cmd);
+             ret = _syscmd(cmd, buf, sizeof(buf));
+             if ((ret != 0) && (strlen(buf) == 0))
+             {
+                  return RETURN_ERR;
+             }
+            return RETURN_ERR;
+        }
+    }
+
+    fclose(fp);
+
+    snprintf(cmd,sizeof(cmd),"rm -rf /tmp/def_file.txt",
+             cmd);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+         return RETURN_ERR;
+    }
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
+
+}
+
 int wifi_createInitialConfigFiles()
 {
+/*
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int apIndex;
@@ -23855,17 +24979,17 @@ int wifi_createInitialConfigFiles()
 	{
 		return RETURN_ERR;
 	}
-
-	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, apIndex);
-
-	if(!isValidAPIndex(apIndex))
-	{
-		wifi_hal_dbg_print(WIFI_HAL_ERR,"%s Invalid AP Index value \n",__func__);
-		return RETURN_ERR;
-	}
+	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
 
 	for(apIndex = 0; apIndex < MAX_INTERFACES; apIndex++)
 	{
+
+		if(!isValidAPIndex(apIndex))
+		{
+			wifi_hal_dbg_print(WIFI_HAL_ERR,"%s Invalid AP Index value \n",__func__);
+			continue;
+		}
+
 		ret = qca_prepareHostapdConf(apIndex);
 		if(ret == RETURN_ERR)
 		{
@@ -23880,8 +25004,166 @@ int wifi_createInitialConfigFiles()
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"\n[%s]: Error preparing Hostapd Conf for "
 				"Interface : %s%d\n", __func__, AP_PREFIX, apIndex);
 	}
+*/
 	return RETURN_OK;
 }
+
+/*
+int qca_copyDefConfigFromSyscfg_SingleRadio(int apIndex)
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    char def_file[MAX_BUF_SIZE] = "/tmp/def_file.txt";
+    char syscfg[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+    int radioIndex = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d\n", __func__, __LINE__);
+
+    ret = wifi_getApRadioIndex(apIndex, &radioIndex);
+    if (ret == RETURN_ERR) {
+            return RETURN_ERR;
+    }
+
+    snprintf(cmd,sizeof(cmd),"cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep -w ath%d > %s", apIndex, def_file);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd,sizeof(cmd),"cat /nvram/config.db | sed 's/[$,]//g; s/=/ /g' | grep nl80211 | grep wifi%d >> %s", radioIndex, def_file);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd),"awk '/wifi%d-ppe_vp/ {gsub(/[$,]/, \"\"); gsub(/=/, \" \"); print}' /nvram/config.db >> %s",radioIndex, def_file);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    FILE *fp = fopen(def_file, "r");
+    if(fp == NULL)
+    {
+       return RETURN_ERR;
+    }
+
+    while( fgets(syscfg, sizeof(syscfg) , fp) != NULL )
+    {
+        snprintf(cmd,sizeof(cmd),"qc-config set %s",
+                 syscfg);
+        ret = _syscmd(cmd, buf, sizeof(buf));
+        if ((ret != 0) && (strlen(buf) == 0))
+        {
+             fclose(fp);
+             snprintf(cmd,sizeof(cmd),"rm -rf /tmp/def_file.txt",
+                      cmd);
+             ret = _syscmd(cmd, buf, sizeof(buf));
+             if ((ret != 0) && (strlen(buf) == 0))
+             {
+                  return RETURN_ERR;
+             }
+            return RETURN_ERR;
+        }
+    }
+
+    fclose(fp);
+
+    snprintf(cmd,sizeof(cmd),"rm -rf /tmp/def_file.txt",
+             cmd);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+         return RETURN_ERR;
+    }
+
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
+}
+
+int wifi_createInitialConfigFiles_SingleRadio(int radioIndex)
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    int i, ret = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d:%d\n", __func__, __LINE__, radioIndex);
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    if (radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    if (radioIndex == wifi_radios.index_2g)
+    {
+        for (i = 0; i < ARRAY_SZ_2G; i++)
+        {
+            ret = qca_copyDefConfigFromSyscfg_SingleRadio(VAP_RADIO_2G[i]);
+            if (ret == RETURN_ERR)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error copying default config for VAP %d\n", __func__, VAP_RADIO_2G[i]);
+                continue;
+            }
+
+            ret = qca_prepareHostapdConf(VAP_RADIO_2G[i]);
+            if (ret == RETURN_ERR)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error preparing Hostapd Conf for Interface : %s%d\n", __func__, AP_PREFIX, VAP_RADIO_2G[i]);
+                continue;
+            }
+        }
+    }
+    else if (radioIndex == wifi_radios.index_5g)
+    {
+        for (i = 0; i < ARRAY_SZ_5G; i++)
+        {
+            ret = qca_copyDefConfigFromSyscfg_SingleRadio(VAP_RADIO_5G[i]);
+            if (ret == RETURN_ERR)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error copying default config for VAP %d\n", __func__, VAP_RADIO_5G[i]);
+                continue;
+            }
+
+            ret = qca_prepareHostapdConf(VAP_RADIO_5G[i]);
+            if (ret == RETURN_ERR)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error preparing Hostapd Conf for Interface : %s%d\n", __func__, AP_PREFIX, VAP_RADIO_5G[i]);
+                continue;
+            }
+        }
+    }
+#if (MAX_NUM_RADIOS == 3)
+    else if (radioIndex == wifi_radios.index_6g)
+    {
+        for (i = 0; i < ARRAY_SZ_6G; i++)
+        {
+            ret = qca_copyDefConfigFromSyscfg_SingleRadio(VAP_RADIO_6G[i]);
+            if (ret == RETURN_ERR)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error copying default config for VAP %d\n", __func__, VAP_RADIO_6G[i]);
+                continue;
+            }
+
+            ret = qca_prepareHostapdConf(VAP_RADIO_6G[i]);
+            if (ret == RETURN_ERR)
+            {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "[%s]: Error preparing Hostapd Conf for Interface : %s%d\n", __func__, AP_PREFIX, VAP_RADIO_6G[i]);
+                continue;
+            }
+        }
+    }
+#endif
+
+    return RETURN_OK;
+}
+*/
 
 int wifi_getApATMAirTimePercent(int apIndex, unsigned int *output_ap_AirTimePercent)
 {
@@ -23898,8 +25180,8 @@ int wifi_getApATMAirTimePercent(int apIndex, unsigned int *output_ap_AirTimePerc
     }
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.airtime",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.airtime",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     *output_ap_AirTimePercent = (unsigned int)strtoul(buf,NULL,10);
     return RETURN_OK;
 }
@@ -23917,24 +25199,24 @@ int wifi_getApATMSta(int apIndex, unsigned char *output_sta_MAC_ATM_array, unsig
     unsigned int percent;
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAMax",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAMax",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
     if((strlen(buf) != 0) && (count != 0))
     {
         for(j=1; j <= count; j++)
         {
             memset(line, 0 , sizeof(line));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j);
-            ret = _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+            ret = qcconfig_get_param(cmd, buf, sizeof(buf));
            if((ret != 0) || (strlen(buf) == 0)) {
                continue;
            }
             strlcpy(mac,buf,18);
             memset(cmd, 0 , sizeof(cmd));
             memset(buf, 0 , sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.airtime",group,j);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,j);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             snprintf(line, sizeof(line), "%s %d",mac, atoi(buf));
             if( j > 1)
             {
@@ -24026,13 +25308,13 @@ int wifi_getRadioMode(int radioIndex, char *output_string,
     unsigned char gOnly = FALSE, nOnly = FALSE,
                   acOnly = FALSE, axOnly = FALSE;
 
-    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d,%s,%lu",
-                       __func__, __LINE__,radioIndex,output_string,*pureMode);
-
     if(output_string == NULL || !pureMode)
     {
         return RETURN_ERR;
     }
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d Radio: %d",
+        __func__, __LINE__,radioIndex);
 
     radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
 
@@ -24140,7 +25422,7 @@ int wifi_getATMCapable(unsigned char *output_bool)
 
 int wifi_getRadioRxChainMask(int radioIndex, int *output_int)
 {
-
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int stats_int = 0;
@@ -24170,10 +25452,46 @@ int wifi_getRadioRxChainMask(int radioIndex, int *output_int)
 	}
 	*output_int =  stats_int;
 	wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d get value : %d success \n", __func__,  __LINE__, stats_int);
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 
 	return RETURN_OK;
+}
+
+int qca_wifi_getRadioRxChainSoft(int radioIndex, int *output_int)
+{
+#if 0
+    char buf[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+    int stats_int = 0;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_RXCHAINSOFT;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,radioIndex);
+
+    if (output_int == NULL)
+    {
+        return RETURN_ERR;
+    }
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    if(radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    snprintf(buf, sizeof(buf), "%s%d", RADIO_PREFIX, radioIndex);
+
+    if ((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, buf, MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &stats_int, sizeof(stats_int))) < 0) {
+
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d get RadioStatsEnable:value : %d failed \n", __func__,  __LINE__, stats_int);
+        return RETURN_ERR;
+    }
+    *output_int =  stats_int;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d get value : %d success \n", __func__,  __LINE__, stats_int);
+#endif
+    return RETURN_OK;
 }
 
 int wifi_getATMEnable(unsigned char *output_enable)
@@ -24182,8 +25500,8 @@ int wifi_getATMEnable(unsigned char *output_enable)
     char buf[MAX_BUF_SIZE] = {0};
     int ret = 0, enable;
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.enable");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if((strlen(buf) != 0) && (enable !=0))
     {
@@ -24204,8 +25522,8 @@ int qca_clearATFsettings()
 
     for(i = 1; i <= 6; i++)
 	{
-		snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",i);
-		_syscmd(cmd, buf, sizeof(buf));
+		snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",i);
+		qcconfig_get_param(cmd, buf, sizeof(buf));
 		count = atoi(buf);
 		if((strlen(buf) != 0) && (count != 0))
 		{
@@ -24213,36 +25531,35 @@ int qca_clearATFsettings()
 			{
 				memset(cmd, 0, sizeof(cmd));
 				memset(buf, 0, sizeof(buf));
-				snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STA.%d.mac",i,j);
+				snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STA.%d.mac",i,j);
 				_syscmd(cmd, buf, sizeof(buf));
 				memset(cmd, 0, sizeof(cmd));
 				memset(buf, 0, sizeof(buf));
-				snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STA.%d.airtime",i,j);
+				snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STA.%d.airtime",i,j);
 				_syscmd(cmd, buf, sizeof(buf));
 			}
 		}
-		snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STAcount",i);
+		snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STAcount",i);
 		_syscmd(cmd, buf, sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STAMax",i);
+		snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STAMax",i);
 		_syscmd(cmd, buf, sizeof(buf));
         if(i == 1)
         {
-		    snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.airtime 70",i);
-		    _syscmd(cmd, buf, sizeof(buf));
+		    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.airtime",i);
+		    qcconfig_set_param(cmd,"70");
         }
         else
         {
-		    snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.airtime 10",i);
-		    _syscmd(cmd, buf, sizeof(buf));
+		    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.airtime",i);
+		    qcconfig_set_param(cmd,"10");
         }
-		snprintf(cmd, sizeof(cmd), "syscfg commit");
-		_syscmd(cmd, buf, sizeof(buf));
 	}
     return RETURN_OK;
 }
 
 int wifi_getRadioTxChainMask(int radioIndex, int *output_int)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int stats_int = 0;
@@ -24270,9 +25587,44 @@ int wifi_getRadioTxChainMask(int radioIndex, int *output_int)
 		return RETURN_ERR;
 	}
 	*output_int =  stats_int;
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
+}
+
+int qca_wifi_getRadioTxChainSoft(int radioIndex, int *output_int)
+{
+#if 0
+    char buf[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+    int stats_int = 0;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_TXCHAINSOFT;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,radioIndex);
+
+    if (output_int == NULL)
+    {
+        return RETURN_ERR;
+    }
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    if(radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    snprintf(buf, sizeof(buf), "%s%d", RADIO_PREFIX, radioIndex);
+
+    if ((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, buf, MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &stats_int, sizeof(stats_int))) < 0) {
+
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d failed %d \n", __func__,  __LINE__, stats_int);
+        return RETURN_ERR;
+    }
+    *output_int =  stats_int;
+#endif
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
 }
 
 int wifi_getNeighboringWiFiDiagnosticResult(wifi_neighbor_ap_t **neighbor_ap_array, unsigned int *output_array_size)
@@ -24282,7 +25634,16 @@ int wifi_getNeighboringWiFiDiagnosticResult(wifi_neighbor_ap_t **neighbor_ap_arr
 
 int wifi_getNeighboringWiFiStatus(int radioIndex, wifi_neighbor_ap2_t **neighbor_ap_array, unsigned int *output_array_size)
 {
-        return RETURN_ERR;
+        int ret = -1;
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,radioIndex);
+        ret = wifi_getNeighboringWiFiDiagnosticResult2(radioIndex, neighbor_ap_array, output_array_size);
+
+        if (ret != RETURN_OK) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d failed to fetch neighbor details \n", __func__,  __LINE__);
+            return RETURN_ERR;
+        }
+
+        return RETURN_OK;
 }
 
 INT wifi_setLED(INT radioIndex, BOOL enable)
@@ -24316,9 +25677,11 @@ INT wifi_setLED(INT radioIndex, BOOL enable)
                  return RETURN_ERR;
             }
         }
+#if (MAX_NUM_RADIOS == 3)
         else if (radioIndex == wifi_radios.index_6g) {
              return  RETURN_OK;
         }
+#endif
         else if (radioIndex == wifi_radios.index_5g) {
              return RETURN_OK;
 	}
@@ -24349,6 +25712,7 @@ int wifi_getApUAPSDCapability(int apIndex, unsigned char *output)
 
 INT wifi_setApWmmOgAckPolicy(INT apIndex, INT class, BOOL ackPolicy)
 {
+#if 0
 
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
@@ -24385,6 +25749,7 @@ INT wifi_setApWmmOgAckPolicy(INT apIndex, INT class, BOOL ackPolicy)
 		wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d Failed output : %d\n",__func__, __LINE__, ackPolicy);
 		return RETURN_ERR;
 	}
+#endif
 	return RETURN_OK;
 }
 
@@ -24404,8 +25769,8 @@ int wifi_factoryResetRadios()
     for(radioIndex =0; radioIndex<MAX_NUM_RADIOS; radioIndex++)
     {
        //Resetting the syscfg commands used for controlling radio level behaviour
-       snprintf(cmd, sizeof(cmd), "syscfg set wireless.wifi%d.enable 1", radioIndex);
-       system(cmd);
+       snprintf(cmd, sizeof(cmd), "wireless.wifi%d.enable", radioIndex);
+       qcconfig_set_param(cmd, "1");
 
        if (qca_GetModelName(platform_name) != RETURN_OK){
            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error while fetching model name %s:%d\n", __func__, __LINE__);
@@ -24414,19 +25779,16 @@ int wifi_factoryResetRadios()
 
        //In RDP476 has non 11be 2g so disabling 11BE mode
        if ((strncmp(platform_name, _PLATFORM_IPQ9574_AL06, strlen(_PLATFORM_IPQ9574_AL06)) == 0) && (radioIndex == wifi_radios.index_2g)){
-           snprintf(cmd, sizeof(cmd), "syscfg set wifi0-11BEenabled 0", radioIndex);
-           system(cmd);
-           g_11be_mode[radioIndex] = 0;
+           snprintf(cmd, sizeof(cmd), "wifi0-11BEenabled");
+           qcconfig_set_param(cmd, "0");
+	   g_11be_mode[radioIndex] = 0;
        }
        else
        {
-           snprintf(cmd, sizeof(cmd), "syscfg set wifi%d-11BEenabled 1", radioIndex);
+           snprintf(cmd, sizeof(cmd), "wifi%d-11BEenabled", radioIndex);
            g_11be_mode[radioIndex] = 1;
-           system(cmd);
+           qcconfig_set_param(cmd, "1");
        }
-
-       snprintf(cmd, sizeof(cmd), "syscfg commit");
-       system(cmd);
 
         ret = wifi_factoryResetRadio(radioIndex);
         if(ret == RETURN_ERR)
@@ -24479,6 +25841,20 @@ int wifi_factoryReset()
        return RETURN_ERR;
     }
 
+    ret = qca_wifi_setWDSExt(FALSE);
+    if (ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_wifi_setWDSExt returned error");
+        return RETURN_ERR;
+    }
+
+    ret = qca_wifi_enable_maxcap(TRUE);
+    if (ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_wifi_enable_maxcap returned error");
+        return RETURN_ERR;
+    }
+
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -24491,11 +25867,28 @@ int wifi_factoryResetRadio(int radioIndex)
 	char platform_name[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d\n",__func__, __LINE__,radioIndex);
+
+	radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+	if(radioIndex == RETURN_ERR)
+	{
+	        return RETURN_ERR;
+	}
+
 	if(!isValidRadioIndex(radioIndex))
 	{
-		wifi_hal_dbg_print(WIFI_HAL_ERROR,"Invalid radio index %s:%d",__func__, __LINE__);
+		wifi_hal_dbg_print(WIFI_HAL_ERR,"Invalid radio index %s:%d",__func__, __LINE__);
 		return RETURN_ERR;
 	}
+
+	ret = wifi_resetforradio(radioIndex);
+	if(ret == RETURN_ERR)
+	{
+	    wifi_hal_dbg_print(WIFI_HAL_DBG,"wifi_resetforradio returned error");
+	    return RETURN_ERR;
+	}
+
+
 	// settubg variant of operating to factory reset values for dml update.
 	if(radioIndex == wifi_radios.index_2g)
 	{
@@ -24508,20 +25901,21 @@ int wifi_factoryResetRadio(int radioIndex)
 
 	if ((strncmp(platform_name, _PLATFORM_IPQ9574_AL06, strlen(_PLATFORM_IPQ9574_AL06)) == 0))
 	{
-		snprintf(cmd,sizeof(cmd),"syscfg set dml-%s%d-variant g,ax", RADIO_PREFIX, radioIndex);
+		snprintf(cmd,sizeof(cmd),"dml-%s%d-variant", RADIO_PREFIX, radioIndex);
+		ret = qcconfig_set_param(cmd, "g,ax");
 	}
-    else
-    {
-        snprintf(cmd,sizeof(cmd),"syscfg set dml-%s%d-variant be", RADIO_PREFIX, radioIndex);
+        else
+        {
+        snprintf(cmd,sizeof(cmd),"dml-%s%d-variant", RADIO_PREFIX, radioIndex);
 	}
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
+		ret = qcconfig_set_param(cmd, "be");
+		if (ret != 0)
 		{
 			return RETURN_ERR;
 		}
-                snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode 0", RADIO_PREFIX, radioIndex);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode", RADIO_PREFIX, radioIndex);
+		ret = qcconfig_set_param(cmd, "0");
+                if (ret != 0)
                 {
                         return RETURN_ERR;
                 }
@@ -24529,39 +25923,39 @@ int wifi_factoryResetRadio(int radioIndex)
 	else if(radioIndex == wifi_radios.index_5g)
 	{
 		qca_applyWiFiConfigFromSyscfg(PRI_5G);
-		snprintf(cmd,sizeof(cmd),"syscfg set dml-%s%d-variant be", RADIO_PREFIX, radioIndex);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
+		snprintf(cmd,sizeof(cmd),"dml-%s%d-variant", RADIO_PREFIX, radioIndex);
+		ret = qcconfig_set_param(cmd, "be");
+		if (ret != 0)
 		{
 			return RETURN_ERR;
 		}
-                snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode 0", RADIO_PREFIX, radioIndex);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode", RADIO_PREFIX, radioIndex);
+		ret = qcconfig_set_param(cmd, "0");
+                if (ret != 0)
                 {
                         return RETURN_ERR;
                 }
-                snprintf(cmd,sizeof(cmd),"syscfg set wifi%d-zerodfs 0", radioIndex);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd,sizeof(cmd),"wifi%d-zerodfs", radioIndex);
+		ret = qcconfig_set_param(cmd, "0");
+                if (ret != 0)
                 {
                         return RETURN_ERR;
                 }
 
 	}
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
 	else if(radioIndex == wifi_radios.index_6g)
 	{
 		qca_applyWiFiConfigFromSyscfg(PRI_6G);
-		snprintf(cmd,sizeof(cmd),"syscfg set dml-%s%d-variant be", RADIO_PREFIX, radioIndex);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
+		snprintf(cmd,sizeof(cmd),"dml-%s%d-variant", RADIO_PREFIX, radioIndex);
+		ret = qcconfig_set_param(cmd, "be");
+		if (ret != 0)
 		{
 			return RETURN_ERR;
 		}
-                snprintf(cmd,sizeof(cmd),"syscfg set ACS_global_Enable-%s%d-mode 0", RADIO_PREFIX, radioIndex);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                snprintf(cmd,sizeof(cmd),"ACS_global_Enable-%s%d-mode", RADIO_PREFIX, radioIndex);
+		ret = qcconfig_set_param(cmd, "0");
+                if (ret != 0)
                 {
                         return RETURN_ERR;
                 }
@@ -24572,12 +25966,6 @@ int wifi_factoryResetRadio(int radioIndex)
 		return RETURN_ERR;
 	}
 
-	memset(buf,0,sizeof(buf));
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -24704,6 +26092,7 @@ int wifi_setApATMAirTimePercent(int apIndex, unsigned int ap_AirTimePercent)
     int ret = 0, group = 0, radioIndex, enable = 0, i;
     int mld_index = 0, be_enabled = 0;
     char ssid[64] = {0};
+    char setValue[MAX_BUF_SIZE] = {0};
     unsigned int percent, total = 0;
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d, AirTimePercent:%d",__func__, __LINE__, apIndex,ap_AirTimePercent);
@@ -24718,14 +26107,14 @@ int wifi_setApATMAirTimePercent(int apIndex, unsigned int ap_AirTimePercent)
 
     for(i = 1; i <= MAX_ATF_APGROUP; i++)
     {
-        snprintf(cmd,sizeof(cmd),"syscfg get wireless.atf.%d.airtime",i);
-        _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd,sizeof(cmd),"wireless.atf.%d.airtime",i);
+        qcconfig_get_param(cmd, buf, sizeof(buf));
         percent = strtoul(buf, NULL, 10);
         total += percent;
     }
 
-    snprintf(cmd,sizeof(cmd),"syscfg get wireless.atf.%d.airtime",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd,sizeof(cmd),"wireless.atf.%d.airtime",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     percent = strtoul(buf, NULL, 10);
     total = total - percent + ap_AirTimePercent;
 
@@ -24747,8 +26136,8 @@ int wifi_setApATMAirTimePercent(int apIndex, unsigned int ap_AirTimePercent)
             return RETURN_ERR;
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.enable");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if(enable)
     {
@@ -24791,10 +26180,9 @@ int wifi_setApATMAirTimePercent(int apIndex, unsigned int ap_AirTimePercent)
 
     memset(cmd, 0, sizeof(cmd));
     memset(buf, 0, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.airtime %ld",group, ap_AirTimePercent);
-    _syscmd(cmd, buf, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg commit");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.airtime", group);
+    snprintf(setValue, sizeof(setValue), "%ld", ap_AirTimePercent);
+    qcconfig_set_param(cmd, setValue);
     return RETURN_OK;
 }
 
@@ -24805,15 +26193,15 @@ int qca_checkDupAtfMac(int apIndex, unsigned char *mac)
     int count = 0, group = 0, j;
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
     if(count != 0)
     {
         for(j = 1; j <= count; j++)
         {
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j);
-            _syscmd(cmd, buf, sizeof(buf));
+	    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             if(strncmp(buf,mac,17) == 0)
             {
                 return RETURN_ERR;
@@ -24828,19 +26216,18 @@ int qca_updateMaxStaInst(int apIndex)
 {
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
+    char value[MAX_BUF_SIZE] = {0};
     int group = 0, count = 0, i;
     unsigned char mac[18] = {0};
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAMax",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAMax",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
 
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STAMax %d",group, count+1);
-    _syscmd(cmd, buf, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg commit");
-    _syscmd(cmd, buf, sizeof(buf));
-
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAMax",group);
+    snprintf(value, sizeof(value), "%d", count+1);
+    qcconfig_set_param(cmd,value);
     return count+1;
 }
 
@@ -24848,31 +26235,30 @@ int qca_updateDelSta(int apIndex, char *sta_MAC)
 {
     char cmd[MAX_CMD_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
+    char value[MAX_BUF_SIZE] = {0};
     int group = 0, count = 0, max = 0, i, j;
     unsigned char mac[18] = {0};
     int found = 0;
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
 
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAMax",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAMax",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     max = atoi(buf);
     for(i = 1 ; i <= count; i++)
     {
-        snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,i);
-       _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,i);
+        qcconfig_get_param(cmd, buf, sizeof(buf));
        if(strncmp(buf,sta_MAC,17) == 0)
        {
-           snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STA.%d.mac",group,i);
+           snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STA.%d.mac",group,i);
            _syscmd(cmd, buf, sizeof(buf));
-           snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STA.%d.airtime",group,i);
+           snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STA.%d.airtime",group,i);
            _syscmd(cmd, buf, sizeof(buf));
-           snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STAcount %d",group, count-1);
-           _syscmd(cmd, buf, sizeof(buf));
-           snprintf(cmd, sizeof(cmd), "syscfg commit");
+           snprintf(cmd, sizeof(cmd), "qc-config set wireless.atf.%d.STAcount %d",group, count-1);
            _syscmd(cmd, buf, sizeof(buf));
            found = 1;
            break;
@@ -24885,25 +26271,22 @@ int qca_updateDelSta(int apIndex, char *sta_MAC)
        {
            for(j = i ; j < count; j++)
            {
-               snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j+1);
-               _syscmd(cmd, buf, sizeof(buf));
+               snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j+1);
+               qcconfig_get_param(cmd, buf, sizeof(buf));
                strlcpy(mac,buf,18);
-               snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.%d.mac %s",group,j, mac);
-               _syscmd(cmd, buf, sizeof(buf));
-               snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.airtime",group,j+1);
-               _syscmd(cmd, buf, sizeof(buf));
-               snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.%d.airtime %ld",group,j, strtoul(buf, NULL, 10));
-               _syscmd(cmd, buf, sizeof(buf));
-               snprintf(cmd, sizeof(cmd), "syscfg commit");
-               _syscmd(cmd, buf, sizeof(buf));
+               snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+               qcconfig_set_param(cmd,mac);
+               snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,j+1);
+               qcconfig_get_param(cmd, buf, sizeof(buf));
+               snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,j);
+               snprintf(value, sizeof(value), "%ld", strtoul(buf, NULL, 10));
+               qcconfig_set_param(cmd,value);
            }
        }
 
-       snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STA.%d.mac",group,count);
+       snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STA.%d.mac",group,count);
        _syscmd(cmd, buf, sizeof(buf));
-       snprintf(cmd, sizeof(cmd), "syscfg unset wireless.atf.%d.STA.%d.airtime",group,count);
-       _syscmd(cmd, buf, sizeof(buf));
-       snprintf(cmd, sizeof(cmd), "syscfg commit");
+       snprintf(cmd, sizeof(cmd), "qc-config del wireless.atf.%d.STA.%d.airtime",group,count);
        _syscmd(cmd, buf, sizeof(buf));
     }
     return RETURN_OK;
@@ -24913,6 +26296,7 @@ int wifi_setApATMSta(int apIndex, unsigned char *sta_MAC, unsigned int sta_AirTi
 {
     char cmd[MAX_CONF_SIZE] = {0};
     char buf[MAX_BUF_SIZE] = {0};
+    char value[MAX_BUF_SIZE] = {0};
     int ret = 0, mld_index = 0;
     int radioIndex, be_enabled = 0;
     char ssid[256] = {0};
@@ -24945,46 +26329,45 @@ int wifi_setApATMSta(int apIndex, unsigned char *sta_MAC, unsigned int sta_AirTi
     }
 
     group = qca_GetApGroup(apIndex+1);
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",group);
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     count = atoi(buf);
     if(!count)
     {
-        snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.1.mac %s",group,sta_MAC);
-        _syscmd(cmd, buf, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.1.airtime %ld",group,sta_AirTimePercent);
-        _syscmd(cmd, buf, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STAcount %d",group, count+1);
-        _syscmd(cmd, buf, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "syscfg commit");
-        _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.1.mac",group);
+	qcconfig_set_param(cmd,sta_MAC);
+        snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.1.airtime",group);
+	snprintf(value, sizeof(value), "%ld", sta_AirTimePercent);
+	qcconfig_set_param(cmd,value);
+        snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+	snprintf(value, sizeof(value), "%d", count+1);
+	qcconfig_set_param(cmd,value);
     }
     else
     {
         for(j = 1; j <= count; j++)
         {
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             if(strncmp(buf,sta_MAC,17) == 0)
             {
-                snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.%d.airtime %ld",group,j,sta_AirTimePercent);
-                _syscmd(cmd, buf, sizeof(buf));
-                snprintf(cmd, sizeof(cmd), "syscfg commit");
-                _syscmd(cmd, buf, sizeof(buf));
+                snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,j);
+                snprintf(value, sizeof(value), "%ld", sta_AirTimePercent);
+		qcconfig_set_param(cmd, value);
                 found = 1;
                 break;
             }
         }
         if(!found)
         {
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.%d.mac %s",group,count+1,sta_MAC);
-            _syscmd(cmd, buf, sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STA.%d.airtime %ld",group,count+1,sta_AirTimePercent);
-            _syscmd(cmd, buf, sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.%d.STAcount %d",group, count+1);
-            _syscmd(cmd, buf, sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg commit");
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,count+1);
+	    qcconfig_set_param(cmd,sta_MAC);
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,count+1);
+            snprintf(value, sizeof(value), "%ld", sta_AirTimePercent);
+	    qcconfig_set_param(cmd,value);
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+            snprintf(value, sizeof(value), "%d", count+1);
+	    qcconfig_set_param(cmd,value);
         }
     }
 
@@ -25001,8 +26384,8 @@ int wifi_setApATMSta(int apIndex, unsigned char *sta_MAC, unsigned int sta_AirTi
     snprintf(format_mac,sizeof(format_mac), "%02x%02x%02x%02x%02x%02x", mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
     memset(cmd, 0, sizeof(cmd));
     memset(buf, 0, sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.enable");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     enable = atoi(buf);
     if(enable)
     {
@@ -25099,15 +26482,11 @@ INT wifi_setApRetryLimit(INT apIndex, unsigned int number)
         char cmd[MAX_CMD_SIZE] = {0};
         char buf[MAX_BUF_SIZE] = {0};
         int ret = 0;
-        if(!isValidAPIndex(apIndex)){
-                wifi_hal_dbg_print(WIFI_HAL_ERR,"Invalid AP Index value \n");
-                return RETURN_ERR;
-        }
         if(number < 1 || number > 31 )
         {
                 return RETURN_ERR;
         }
-        snprintf(cmd, sizeof(cmd), "iw phy phy%d set retry short %d", apIndex, number);
+        snprintf(cmd, sizeof(cmd), "iw phy phy00 set retry short %d", number);
         ret = _syscmd(cmd,buf, sizeof(buf));
         if((ret != 0) && (strlen(buf)) == 0)
         {
@@ -25135,25 +26514,20 @@ int wifi_setATMEnable(BOOL enable)
 
     if(enable)
     {
-        snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.enable 1");
-        _syscmd(cmd, buf, sizeof(buf));
-        snprintf(cmd, sizeof(cmd), "syscfg commit");
-        _syscmd(cmd, buf, sizeof(buf));
-
+        snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+        qcconfig_set_param(cmd, "1");
         for(i = 0; i < MAX_ATF_VAP; i++)
         {
             group = qca_GetApGroup(i+1);
             if(!isValidAPIndex(i))
             {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"Default Interface %s%d is not Enabled", AP_PREFIX, i);
-                snprintf(cmd,sizeof(cmd),"syscfg set wireless.atf.%d.airtime 0", group);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                snprintf(cmd,sizeof(cmd),"syscfg commit");
-                ret = _syscmd(cmd, buf, sizeof(buf));
+                snprintf(cmd,sizeof(cmd),"wireless.atf.%d.airtime", group);
+		qcconfig_set_param(cmd, "0");
                 continue;
             }
-            snprintf(cmd,sizeof(cmd),"syscfg get wireless.atf.%d.airtime", group);
-            ret = _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd,sizeof(cmd),"wireless.atf.%d.airtime", group);
+            ret = qcconfig_get_param(cmd, buf, sizeof(buf));
             if (ret != 0)
             {
                 wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
@@ -25168,18 +26542,18 @@ int wifi_setATMEnable(BOOL enable)
 		    return RETURN_ERR;
 	    }
 
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STAcount",group);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STAcount",group);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             count = atoi(buf);
             if((strlen(buf) != 0) && (count !=0))
             {
                 for(j = 1; j <= count; j++)
                 {
-                    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.mac",group,j);
-                    _syscmd(cmd, buf, sizeof(buf));
+                    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.mac",group,j);
+                    qcconfig_get_param(cmd, buf, sizeof(buf));
                     strlcpy(mac,buf,18);
-                    snprintf(cmd, sizeof(cmd), "syscfg get wireless.atf.%d.STA.%d.airtime",group,j);
-                    _syscmd(cmd, buf, sizeof(buf));
+                    snprintf(cmd, sizeof(cmd), "wireless.atf.%d.STA.%d.airtime",group,j);
+                    qcconfig_get_param(cmd, buf, sizeof(buf));
                     StaAirTimePercent = strtol(buf, NULL, 10);
                     wifi_setApATMSta(i,mac,StaAirTimePercent);
                 }
@@ -25203,10 +26577,8 @@ int wifi_setATMEnable(BOOL enable)
                 return RETURN_ERR;
             }
 
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.atf.enable 0");
-            _syscmd(cmd, buf, sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg commit");
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.atf.enable");
+	    qcconfig_set_param(cmd, "0");
         }
     }
 
@@ -25280,6 +26652,7 @@ int SetWPSButton(char *interface_name)
 
 int wifi_getRadio11nGreenfieldEnable(int radioIndex, unsigned char *output_bool)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	int ret = 0;
 	int res = 0;
@@ -25309,6 +26682,7 @@ int wifi_getRadio11nGreenfieldEnable(int radioIndex, unsigned char *output_bool)
 		return RETURN_ERR;
 	}
 	*output_bool = res;
+#endif
 	return RETURN_OK;
 }
 
@@ -25339,6 +26713,7 @@ int wifi_setAutoChannelEnableVal(int radioIndex, unsigned long channel)
 
 INT wifi_setRadioCarrierSenseThresholdInUse(INT radioIndex, INT threshold)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -25346,7 +26721,7 @@ INT wifi_setRadioCarrierSenseThresholdInUse(INT radioIndex, INT threshold)
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, radioIndex);
 
-	if (threshold == NULL) {
+	if (!threshold) {
 		return RETURN_ERR;
 	}
 
@@ -25362,7 +26737,7 @@ INT wifi_setRadioCarrierSenseThresholdInUse(INT radioIndex, INT threshold)
 		return RETURN_ERR;
 	}
 
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
@@ -25374,16 +26749,18 @@ int wifi_setRadioDeclineBARequestEnable(int radioIndex, unsigned char enable)
 
 int wifi_setRadioIGMPSnoopingEnable(int radioIndex, BOOL enable)
 {
+#if 0
     char buf[MAX_BUF_SIZE] = {0};
     char cmd[MAX_CMD_SIZE] = {0};
     int apIndex;
     int ret = 0, igmp_enable = 0, value = 0, mcastenhance = 0;
     int link;
+    char setvalue[MAX_BUF_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d:%d:%c\n", __func__, __LINE__, radioIndex, enable);
 
-    snprintf(cmd,sizeof(cmd),"syscfg get ezmesh.config.Enable");
-    _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd,sizeof(cmd),"ezmesh.config.Enable");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     if (atoi(buf) == 1)
     {
 	wifi_hal_dbg_print(WIFI_HAL_ERR,"IGMPSnooping cannot be enabled with ezmesh enabled");
@@ -25434,35 +26811,23 @@ int wifi_setRadioIGMPSnoopingEnable(int radioIndex, BOOL enable)
 
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd,sizeof(cmd),"syscfg set nl80211-vap-%s%d-mcastenhance %d", AP_PREFIX, apIndex, mcastenhance);
-
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    snprintf(cmd,sizeof(cmd),"nl80211-vap-%s%d-mcastenhance", AP_PREFIX, apIndex);
+    snprintf(setvalue, sizeof(setvalue), "%d", mcastenhance);
+    ret = qcconfig_set_param(cmd, setvalue);
+    if (ret != 0)
     {
         return RETURN_ERR;
     }
 
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd,sizeof(cmd),"syscfg set nl80211-vap-%s%d-igmpmcasten %d", AP_PREFIX, apIndex, enable);
-
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    snprintf(cmd,sizeof(cmd),"nl80211-vap-%s%d-igmpmcasten", AP_PREFIX, apIndex);
+    snprintf(setvalue, sizeof(setvalue), "%d", enable);
+    ret = qcconfig_set_param(cmd, setvalue);
+    if (ret != 0)
     {
         return RETURN_ERR;
     }
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
-        return RETURN_ERR;
-    }
-
+#endif
     wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
     return RETURN_OK;
 }
@@ -25561,8 +26926,8 @@ INT qca_addMldLink(_mld_info_t *mld, int idx)
     snprintf(check_mld, sizeof(check_mld), "/sys/class/net/mld%d/address",mld->mld_devIdx);
     if( access(check_mld, F_OK) == -1 )
     {
-        snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-ppe_vp", radioIndex);
-        ret = _syscmd(cmd, ppe_vp_mode, sizeof(ppe_vp_mode));
+        snprintf(cmd, sizeof(cmd), "wifi%d-ppe_vp", radioIndex);
+        ret = qcconfig_get_param(cmd, ppe_vp_mode, sizeof(ppe_vp_mode));
         if ((ret != 0) && (strlen(ppe_vp_mode) == 0)) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error in executing cmd %s and output buff is %s",
                 __func__, __LINE__, cmd, ppe_vp_mode);
@@ -25582,9 +26947,6 @@ INT qca_addMldLink(_mld_info_t *mld, int idx)
             strlcpy(mld->mld_mac, mlo_macaddr, sizeof(mld->mld_mac));
         }
         snprintf(cmd,sizeof(cmd),"iw phy mld-phy0 interface add mld%d type __ap mld_addr %s",mld->mld_devIdx, mld->mld_mac);
-        _syscmd(cmd, buf, sizeof(buf));
-
-        snprintf(cmd, sizeof(cmd), "ifconfig %s%d up", RADIO_PREFIX, radioIndex);
         _syscmd(cmd, buf, sizeof(buf));
 
         snprintf(cmd, sizeof(cmd), "ifconfig mld%d up", mld->mld_devIdx);
@@ -25626,8 +26988,8 @@ INT qca_addMldLink(_mld_info_t *mld, int idx)
 
         memset(buf, 0, sizeof(buf));
         memset(cmd, 0, sizeof(cmd));
-        snprintf(cmd, sizeof(cmd), "syscfg get wireless.ath%d.MapBSSType", mld->vapIndex[idx]);
-        ret = _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", mld->vapIndex[idx]);
+        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0)) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
         }
@@ -25639,6 +27001,15 @@ INT qca_addMldLink(_mld_info_t *mld, int idx)
          memset(cmd, 0, sizeof(cmd));
         snprintf(cmd,sizeof(cmd),"cfg80211tool mld%d:%d rrm 1", mld->mld_devIdx,qca_GetHwLinkId(radioIndex));
         system(cmd);
+
+        /*Enabling ap_bridge for all vaps for intra bss packet transfer*/
+	snprintf(cmd, sizeof(cmd), "cfg80211tool mld%d:%d ap_bridge 1", mld->mld_devIdx, qca_GetHwLinkId(radioIndex));
+	ret = _syscmd(cmd, buf, sizeof(buf));
+	if(ret == RETURN_ERR)
+	{
+	    wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d\n",__func__, __LINE__);
+	    return RETURN_ERR;
+	}
     }
 
     return RETURN_OK;
@@ -25684,12 +27055,14 @@ INT qca_deleteMldLink(_mld_info_t *mld, int idx)
         if(ret == RETURN_ERR)
             return RETURN_ERR;
 
+#if (MAX_NUM_RADIOS == 3)
         if (radioIndex == wifi_radios.index_6g) {
             if ((ret = getCfg80211ToolValue(interface_name, "g_mbss_tx_vdev", &IsTxVap)) != 0 ||
                 (ret = getCfg80211ToolValue(interface_name, "g_mbss_grp", &mbss_grp)) != 0) {
                 return RETURN_ERR;
             }
         }
+#endif
 
         snprintf(cmd, sizeof(cmd), "wpa_cli -g /var/run/hostapd/global raw REMOVE %s", interface_name);
         _syscmd(cmd, buf, sizeof(buf));
@@ -25704,6 +27077,7 @@ INT qca_deleteMldLink(_mld_info_t *mld, int idx)
         _syscmd(cmd, buf, sizeof(buf));
     }
 
+#if (MAX_NUM_RADIOS == 3)
     if (radioIndex == wifi_radios.index_6g && IsTxVap) {
         ptr = RADIO_VAPS_6G;
         for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -25727,161 +27101,154 @@ INT qca_deleteMldLink(_mld_info_t *mld, int idx)
             }
         }
     }
+#endif
     return RETURN_OK;
 }
 
 /*
-* Check if any of the link of provided mld is active.
-* If active, then find some empty mld index.
-* Assign all the links of provided mld to new mld index.
-* Delete all the links of provided mld index.
-* Create New MLD and add all the new links.
+* 1. Move all the existing link of given mld to SLO mld interface.
+* 2. Delete existing link of the given mld interface.
+* 3. Create the given mld interface and link all the provided VAP indexes.
+*
+* Note :
+* mld0 - mld23 is reserved for SLO interfaces(If MLDUnit is set as -1)
+* Eg. If SSID.4.MLDUnit is configured as -1, then the link is created in mld3
+* Similarly, If SSID.17.MLDUnit is set to -1, then link is added to mld16
+* SLO mldX is derived by apIndex.
+*
+* mld24 - mld39 is for MLO interfaces (MLDUnit ranges from 0 to 15)
+* Eg. If SSID.1.MLDUnit is 10, then 2.4G Link is added to mld34
+* If SSID.2.MLDUnit is 10, then 5G Link is added to mld34
+* MLO mldX is derived by MLDUnit + MAX_SLO_VAP_IDX
 */
 
-INT qca_moveMldLink(_mld_info_t *mld, int idx)
+INT qca_configureMLDUnit(int apIndex, int mldunit)
 {
     char buf[MAX_BUF_SIZE] = {0};
-    char cmd[MAX_CMD_SIZE] = {0};
-    int radioIndex, ret, i, new_mld_idx;
+    char cmd[MAX_BUF_SIZE] = {0};
+    char value[MAX_BUF_SIZE] = {0};
+    int ret = -1;
+    int radioIndex, mld_idx, hw_link_id;
+    int existing_vap_index = -1, existing_mld_idx = -1;
+    int slo_mld_idx = -1;
 
-    wifi_hal_dbg_print(WIFI_HAL_ERR,"Inside %s:%d\n", __func__, __LINE__);
-
-    if((mld->vapIndex[0] != -1) || (mld->vapIndex[1] != -1) || (mld->vapIndex[2] != -1))
+    ret = wifi_getApRadioIndex(apIndex, &radioIndex);
+    if(ret == RETURN_ERR)
     {
-        if(mld->vapIndex[idx] != mld_link[idx])
-        {
-            new_mld_idx = qca_FindFreeMld();
-            if(new_mld_idx == RETURN_ERR)
-                return RETURN_ERR;
-
-            _mld_info_t *new_mld = &g_wifi_singleWiPhy.mldInfo[new_mld_idx];
-            new_mld->mld_devIdx = new_mld_idx;
-            new_mld->vapIndex[idx] = mld->vapIndex[idx];
-
-            ret = qca_deleteMldLink(mld,idx);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_deleteMldLink failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-
-            ret = qca_addMldLink(new_mld, idx);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_addMldLink failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-
-            ret = enablePartnerLinks(new_mld);
-            if (ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, enablePartnerLinks failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-        }
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Error %s:%d: Failed to get radio index for apIndex %d\n", __func__, __LINE__, apIndex);
+        return RETURN_ERR;
     }
-    return RETURN_OK;
-}
 
-/*
-* Move all the existing link of given mld to new available mld interface.
-* Delete all the existing links of the given mld interface.
-* Create the given mld interface and link all the provided VAP indexes.
-*/
-
-INT qca_updateMldLink(_mld_info_t *mld, char *mlo_mac, char *mld_ssid)
-{
-
-    int ret = 0, radioIndex = -1;
-    int i, mld_index;
-
-    wifi_hal_dbg_print(WIFI_HAL_ERR,"Inside qca_updateMldLink %s:%d\n",__func__, __LINE__);
-
-    //Move existing link of given mld to new mld
-    for(i = 0 ; i < MAX_MLD_LINK ; i++)
+    if(mldunit == -1)
     {
-        if(mld->vapIndex[i] != -1)
+        mld_idx = apIndex;
+    }
+    else
+    {
+        mld_idx = mldunit + MAX_SLO_VAP_IDX;
+    }
+
+    hw_link_id = qca_GetHwLinkId(radioIndex);
+    if(hw_link_id < 0)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d: Invalid hw link ID for radioIndex %d\n", __func__, __LINE__, radioIndex);
+        return RETURN_ERR;
+    }
+
+    ret = qca_GetMldIndex(apIndex, &existing_mld_idx);
+    if(ret == RETURN_OK && existing_mld_idx != -1)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d: VAP ath%d currently in mld%d, removing from link %d\n", 
+                __func__, __LINE__, apIndex, existing_mld_idx, hw_link_id);
+
+        ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[existing_mld_idx], hw_link_id);
+        if(ret == RETURN_ERR)
         {
-            ret = wifi_getApRadioIndex(mld->vapIndex[i], &radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-            ret = qca_moveMldLink(mld, radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_moveMldLink failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d: qca_deleteMldLink failed for MLD %d link %d\n", 
+                    __func__, __LINE__, existing_mld_idx, hw_link_id);
+            return RETURN_ERR;
+        }
+
+        ret = enablePartnerLinks(&g_wifi_singleWiPhy.mldInfo[existing_mld_idx]);
+        if(ret == RETURN_ERR)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, enablePartnerLinks failed in %s:%d\n",__func__, __LINE__);
+            return RETURN_ERR;
         }
     }
 
-    //Delete all existing links of provided VAPs
-    for(i = 0 ; i < MAX_MLD_LINK ; i++)
+    existing_vap_index = g_wifi_singleWiPhy.mldInfo[mld_idx].vapIndex[hw_link_id];
+    if(existing_vap_index != -1 && existing_vap_index != apIndex)
     {
-        if(mld_link[i] != -1)
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d: Moving existing VAP %d from MLD %d link %d to SLO\n", 
+                __func__, __LINE__, existing_vap_index, mld_idx, hw_link_id);
+
+        ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_idx], hw_link_id);
+        if(ret == RETURN_ERR)
         {
-            ret = wifi_getApRadioIndex(mld_link[i], &radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-
-            if(qca_GetMldIndex(mld_link[i], &mld_index) != RETURN_OK)
-                return RETURN_ERR;
-
-            ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_deleteMldLink failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-
-            /* Partner Link goes down after deleting any link from MLD
-            * Enabling the remaining MLD Links by wpa_cli remove and add.
-            */
-            ret = enablePartnerLinks(&g_wifi_singleWiPhy.mldInfo[mld_index]);
-            if(ret == RETURN_ERR)
-            {
-            	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, enablePartnerLinks failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d: qca_deleteMldLink failed for MLD %d link %d\n", 
+                    __func__, __LINE__, mld_idx, hw_link_id);
+            return RETURN_ERR;
         }
+
+        ret = enablePartnerLinks(&g_wifi_singleWiPhy.mldInfo[mld_idx]);
+        if(ret == RETURN_ERR)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, enablePartnerLinks failed in %s:%d\n",__func__, __LINE__);
+            return RETURN_ERR;
+        }
+
+        //Move existing VAP to SLO MLD
+        slo_mld_idx = existing_vap_index;
+        g_wifi_singleWiPhy.mldInfo[slo_mld_idx].vapIndex[hw_link_id] = existing_vap_index;
+        ret = qca_addMldLink(&g_wifi_singleWiPhy.mldInfo[slo_mld_idx], hw_link_id);
+        if(ret == RETURN_ERR)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d: qca_addMldLink failed for SLO MLD %d VAP %d\n", 
+                    __func__, __LINE__, slo_mld_idx, existing_vap_index);
+        }
+
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d: Moved VAP %d to SLO MLD %d\n", 
+                __func__, __LINE__, existing_vap_index, slo_mld_idx);
+	    if(g_wifi_singleWiPhy.mldInfo[slo_mld_idx].vapIndex[hw_link_id] != -1)
+		{
+		    if(qca_hostapdRaw_Rem_Add(g_wifi_singleWiPhy.mldInfo[slo_mld_idx].vapIndex[hw_link_id]) == RETURN_ERR)
+			{
+			    wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_hostapdRaw_Rem_Add failed in %s:%d\n",__func__, __LINE__);
+				return RETURN_ERR;
+			}
+		}
     }
 
-    strlcpy(mld->mld_mac, mlo_mac, sizeof(mld->mld_mac));
-    strlcpy(mld->mld_ssid,mld_ssid,sizeof(mld->mld_ssid));
-
-    //Create mld index and add all the links.
-    for(i = 0 ; i < MAX_MLD_LINK ; i++)
+    g_wifi_singleWiPhy.mldInfo[mld_idx].vapIndex[hw_link_id] = apIndex;
+    ret = qca_addMldLink(&g_wifi_singleWiPhy.mldInfo[mld_idx], hw_link_id);
+    if(ret == RETURN_ERR)
     {
-        mld->vapIndex[i] = mld_link[i];
-        if(mld->vapIndex[i] != -1)
-        {
-            ret = wifi_getApRadioIndex(mld->vapIndex[i], &radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-	    }
-
-            ret = qca_addMldLink(mld, radioIndex);
-            if(ret == RETURN_ERR)
-            {
-                wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_addMldLink failed in %s:%d\n",__func__, __LINE__);
-                return RETURN_ERR;
-            }
-        }
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d: qca_addMldLink failed for MLD %d VAP %d link %d\n", 
+                          __func__, __LINE__, mld_idx, apIndex, hw_link_id);
+        return RETURN_ERR;
     }
 
-     ret = enablePartnerLinks(mld);
-     if(ret == RETURN_ERR)
-     {
-         wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, enablePartnerLinks failed in %s:%d\n",__func__, __LINE__);
-         return RETURN_ERR;
-     }
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d: Added VAP %d to MLD %d link %d\n", 
+            __func__, __LINE__, apIndex, mld_idx, hw_link_id);
+
+    if(g_wifi_singleWiPhy.mldInfo[mld_idx].vapIndex[hw_link_id] != -1)
+    {
+        if(qca_hostapdRaw_Rem_Add(g_wifi_singleWiPhy.mldInfo[mld_idx].vapIndex[hw_link_id]) == RETURN_ERR)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_hostapdRaw_Rem_Add failed in %s:%d\n",__func__, __LINE__);
+            return RETURN_ERR;
+        }
+    }
+    
+    snprintf(cmd, sizeof(cmd), "wireless.ath%d.mld", apIndex);
+    snprintf(value, sizeof(value), "mld%d", mld_idx);
+    ret = qcconfig_set_param(cmd, value);
+    if(ret != 0)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d: qcconfig command failed: %s\n", __func__, __LINE__, cmd);
+        return RETURN_ERR;
+    }
 
     return RETURN_OK;
 }
@@ -25920,6 +27287,33 @@ INT qca_UpdateAthHostapdConf(int apIndex, char *hostapd_file)
     return RETURN_OK;
 }
 
+static BOOL qca_isWPA3_PCM_Enabled(int apIndex)
+{
+    char conf_file[MAX_CONF_SIZE] = {0};
+    char rsno_buf[MAX_BUF_SIZE] = {0};
+    char rsno2_buf[MAX_BUF_SIZE] = {0};
+
+    if (qca_GetHostapdConfName(apIndex, conf_file) == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+        return FALSE;
+    }
+    if (qca_FileParamRead(conf_file, "rsn_override_key_mgmt", rsno_buf,
+        sizeof(rsno_buf)) == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d RSN Overriding not found",
+            __func__, __LINE__);
+    }
+    if (qca_FileParamRead(conf_file, "rsn_override_key_mgmt_2", rsno2_buf,
+        sizeof(rsno2_buf)) == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d RSN Overriding 2 not found",
+            __func__, __LINE__);
+    }
+    if ((strncmp(rsno_buf, "SAE", strlen("SAE")) == 0) ||
+        (strncmp(rsno2_buf, "SAE-EXT-KEY", strlen("SAE-EXT-KEY")) == 0)) {
+        return TRUE;
+    }
+
+    return FALSE;
+}
 INT qca_UpdateMldHostapdConf(int radioIndex, _mld_info_t *mld, char *hostapd_file)
 {
     int param_count = 0, ret = 0;
@@ -25927,6 +27321,9 @@ INT qca_UpdateMldHostapdConf(int radioIndex, _mld_info_t *mld, char *hostapd_fil
     char temp[64] = {0};
     char linkID[64] = {0};
     struct hostapd_params list[10] = {'\0'};
+    char security_mode[MAX_CMD_SIZE] = {0};
+    int apIndex;
+    int offset = 0;
 
     list[param_count].name = "mld_ap";
     list[param_count].value = "1";
@@ -25962,6 +27359,20 @@ INT qca_UpdateMldHostapdConf(int radioIndex, _mld_info_t *mld, char *hostapd_fil
     list[param_count].value = PRIMARY_BRIDGE;
     param_count++;
 
+    apIndex = mld->vapIndex[qca_GetHwLinkId(radioIndex)];
+
+    if (qca_isWPA3_PCM_Enabled(apIndex) == TRUE) {
+        list[param_count].name = "rsn_override_key_mgmt_2";
+        list[param_count].value = "SAE-EXT-KEY";
+        param_count++;
+        list[param_count].name = "rsn_override_pairwise_2";
+        list[param_count].value = "GCMP-256";
+        param_count++;
+        list[param_count].name = "rsn_override_mfp_2";
+        list[param_count].value = "2";
+        param_count++;
+    }
+
     ret = qca_FileParamWrite(hostapd_file, list, param_count);
     if(ret == RETURN_ERR)
     {
@@ -25969,13 +27380,11 @@ INT qca_UpdateMldHostapdConf(int radioIndex, _mld_info_t *mld, char *hostapd_fil
         return RETURN_ERR;
     }
 
-    snprintf(cmd, sizeof(cmd), "sed -i '/he_oper_chwidth/d' %s",hostapd_file);
-    system(cmd);
-    snprintf(cmd, sizeof(cmd), "sed -i '/he_oper_centr_freq_seg0_idx/d' %s",hostapd_file);
-    system(cmd);
-    snprintf(cmd, sizeof(cmd), "sed -i '/vht_oper_centr_freq_seg0_idx/d' %s",hostapd_file);
-    system(cmd);
-    snprintf(cmd, sizeof(cmd), "sed -i '/vht_oper_chwidth/d' %s",hostapd_file);
+    snprintf(cmd, sizeof(cmd), "sed -i '/he_oper_chwidth/d' %s ;"
+        "sed -i '/he_oper_centr_freq_seg0_idx/d' %s ;"
+        "sed -i '/vht_oper_centr_freq_seg0_idx/d' %s ;"
+        "sed -i '/vht_oper_chwidth/d' %s ;",hostapd_file, hostapd_file,
+        hostapd_file, hostapd_file);
     system(cmd);
 
     return RETURN_OK;
@@ -26019,8 +27428,8 @@ INT qca_CreateMldHostapdConf(int radioIndex, _mld_info_t *mld)
     char newConfName[128] = {0};
     int ret = -1;
 
-    snprintf(oldConfName, sizeof(oldConfName),"%s%d.conf",HOSTAPD_AP_CONF,mld->vapIndex[radioIndex]);
-    snprintf(newConfName, sizeof(newConfName),"%s-mld%d_%d.conf",HOSTAPD_AP_CONF, mld->mld_devIdx, mld->vapIndex[radioIndex]);
+    snprintf(oldConfName, sizeof(oldConfName),"%s%d.conf",HOSTAPD_AP_CONF,mld->vapIndex[qca_GetHwLinkId(radioIndex)]);
+    snprintf(newConfName, sizeof(newConfName),"%s-mld%d_%d.conf",HOSTAPD_AP_CONF, mld->mld_devIdx, mld->vapIndex[qca_GetHwLinkId(radioIndex)]);
 
     if(rename(oldConfName, newConfName) != 0)
     {
@@ -26079,8 +27488,8 @@ int _singleWiPhyEn_initializeCallback()
 
     for (j = 0; j < MAX_NUM_RADIOS; j ++)
     {
-        snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-11BEenabled", j);
-        ret = _syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "wifi%d-11BEenabled", j);
+        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
         if ((ret != 0) && (strlen(buf) == 0))
         {
             return RETURN_ERR;
@@ -26131,7 +27540,7 @@ int _singleWiPhyEn_initializeCallback()
             }
         }
         g_wifi_singleWiPhy.mldInfo[mld_idx].mld_devIdx = mld_idx;
-        g_wifi_singleWiPhy.mldInfo[mld_idx].vapIndex[radioIndex] = vap_idx;
+        g_wifi_singleWiPhy.mldInfo[mld_idx].vapIndex[qca_GetHwLinkId(radioIndex)] = vap_idx;
     }
     return RETURN_OK;
 }
@@ -26288,8 +27697,10 @@ int _singleWiPhyDis_createCallback(int radioIndex)
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -26319,8 +27730,10 @@ int _singleWiPhyDis_configureCallback(int radioIndex)
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -26350,8 +27763,10 @@ int _singleWiPhyDis_destroyCallback(int radioIndex)
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -26359,7 +27774,7 @@ int _singleWiPhyDis_destroyCallback(int radioIndex)
             if(qca_GetMldIndex(*(ptr+i), &mld_index) != RETURN_OK)
                 return RETURN_ERR;
 
-            ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], radioIndex);
+            ret = qca_deleteMldLink(&g_wifi_singleWiPhy.mldInfo[mld_index], qca_GetHwLinkId(radioIndex));
             if(ret == RETURN_ERR)
             {
                 wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, qca_deleteMldLink failed in %s:%d\n",__func__, __LINE__);
@@ -26370,8 +27785,8 @@ int _singleWiPhyDis_destroyCallback(int radioIndex)
             continue;
     }
 
-    snprintf(cmd, sizeof(cmd), "syscfg set wifi%d-11BEenabled 0", radioIndex);
-    system(cmd);
+    snprintf(cmd, sizeof(cmd), "wifi%d-11BEenabled", radioIndex);
+    qcconfig_set_param(cmd, "0");
     g_11be_mode[radioIndex] = 0;
 
     return RETURN_OK;
@@ -26422,8 +27837,10 @@ int _singleWiPhyEn_createCallback(int radioIndex)
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -26437,7 +27854,7 @@ int _singleWiPhyEn_createCallback(int radioIndex)
             snprintf(check_mld, sizeof(check_mld), "/sys/class/net/mld%d/address",mld_index);
             if( access(check_mld, F_OK) == -1 )
             {
-                wifi_getPpeVpMode(radioIndex, ppe_vp_mode);
+                wifi_getPpeVpMode(radioIndex, ppe_vp_mode, sizeof(ppe_vp_mode));
                 snprintf(cmd,sizeof(cmd),"wlanconfig mld%d create wlanphy mld-phy0 wlanmode ap ppe_vp %s",mld_index, ppe_vp_mode);
                 ret = _syscmd(cmd, buf, sizeof(buf));
                 if(ret != 0)
@@ -26476,28 +27893,27 @@ int _singleWiPhyEn_createCallback(int radioIndex)
                 return RETURN_ERR;
             }
 
-            //Update MLD SSID, MAC address and Role to syscfg
+            //Update MLD SSID, MAC address and Role to qcconfig
             memset(buf, 0, sizeof(buf));
             ret = qca_FileParamRead(conf_file, "ssid", buf, sizeof(buf));
             if(ret != 0)
                 return RETURN_ERR;
-            snprintf(cmd,sizeof(cmd),"syscfg set wireless.mld%d.mld_ssid %s",mld_index,buf);
-            _syscmd(cmd, buf, sizeof(buf));
-            snprintf(cmd,sizeof(cmd),"syscfg set wireless.mld%d.mld_macaddr %s",mld_index,g_wifi_singleWiPhy.mldInfo[mld_index].mld_mac);
-            _syscmd(cmd, buf, sizeof(buf));
-            snprintf(cmd,sizeof(cmd),"syscfg set wireless.mld%d.role 0",mld_index);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd,sizeof(cmd),"wireless.mld%d.mld_ssid",mld_index);
+	    qcconfig_set_param(cmd, buf);
+            memset(cmd, 0, sizeof(cmd));
 
-            ret = _syscmd("syscfg commit", buf, sizeof(buf));
-            if (ret != 0)
-            {
-                return RETURN_ERR;
-            }
+	    snprintf(cmd,sizeof(cmd),"wireless.mld%d.mld_macaddr",mld_index);
+            qcconfig_set_param(cmd, g_wifi_singleWiPhy.mldInfo[mld_index].mld_mac);
+
+            memset(cmd, 0, sizeof(cmd));
+            snprintf(cmd,sizeof(cmd),"wireless.mld%d.role",mld_index);
+            qcconfig_set_param(cmd, "0");
 
             memset(buf, 0, sizeof(buf));
             memset(cmd, 0, sizeof(cmd));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.ath%d.MapBSSType", *(ptr+i));
-            ret = _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", *(ptr+i));
+            ret = qcconfig_get_param(cmd, buf, sizeof(buf));
+
             if ((ret != 0) && (strlen(buf) == 0)) {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             }
@@ -26533,9 +27949,10 @@ int _singleWiPhyEn_configureCallback(int radioIndex)
     char def_hostapd_file[MAX_BUF_SIZE] = {0};
     char mlo_macaddr[256] = {0};
     int *ptr = NULL;
-    int mld_last_idx = 0, ret = -1;
+    int mld_last_idx = 0, ret = -1, mldunit = -1;
     struct hostapd_params params;
     char security_mode[MAX_CMD_SIZE] = {'\0'};
+    char setValue[MAX_CMD_SIZE] = {0};
 
     wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
     qca_getRadiosIndex();
@@ -26543,8 +27960,10 @@ int _singleWiPhyEn_configureCallback(int radioIndex)
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -26552,9 +27971,17 @@ int _singleWiPhyEn_configureCallback(int radioIndex)
             continue;
         else
         {
-            mld_last_idx = qca_FindFreeMld();
-            if(mld_last_idx == RETURN_ERR)
-                return RETURN_ERR;
+            snprintf(cmd, sizeof(cmd), "psmcli get eRT.com.cisco.spvtg.ccsp.tr181pa.Device.WiFi.SSID.%d.MLDUnit",*(ptr+i)+1);
+            _syscmd(cmd, buf, sizeof(buf));
+            mldunit = atoi(buf);
+            if(mldunit == -1)
+            {
+                mld_last_idx = *(ptr+i);
+            }
+            else
+            {
+                mld_last_idx = mldunit + MAX_SLO_VAP_IDX;
+            }
 
             //Generating unique mac using the phy mac
             snprintf(cmd,sizeof(cmd),"cat /sys/class/net/wifi%d/address", radioIndex);
@@ -26563,11 +27990,15 @@ int _singleWiPhyEn_configureCallback(int radioIndex)
             get_unique_mac(buf, mlo_macaddr);
             strlcpy(g_wifi_singleWiPhy.mldInfo[mld_last_idx].mld_mac, mlo_macaddr, sizeof(g_wifi_singleWiPhy.mldInfo[mld_last_idx].mld_mac));
 
-            g_wifi_singleWiPhy.mldInfo[mld_last_idx].vapIndex[radioIndex] = *(ptr+i);
+            g_wifi_singleWiPhy.mldInfo[mld_last_idx].vapIndex[qca_GetHwLinkId(radioIndex)] = *(ptr+i);
 
             ret = qca_CreateMldHostapdConf(radioIndex, &g_wifi_singleWiPhy.mldInfo[mld_last_idx]);
             if(ret != 0)
                 return RETURN_ERR;
+
+	    snprintf(cmd,sizeof(cmd),"wireless.ath%d.mld", *(ptr+i));
+            snprintf(setValue, sizeof(setValue), "mld%d", mld_last_idx);
+            qcconfig_set_param(cmd, setValue);
         }
     }
 
@@ -26588,8 +28019,10 @@ int _singleWiPhyEn_destroyCallback(int radioIndex)
         ptr = RADIO_VAPS_2G;
     }else if (radioIndex == wifi_radios.index_5g){
         ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
     }else if (radioIndex == wifi_radios.index_6g){
         ptr = RADIO_VAPS_6G;
+#endif
     }
 
     for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
@@ -26695,6 +28128,7 @@ int is_same_mode(const char* rdkMode, const char* qcaMode)
 
 INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
 {
+#if 0
 	char buf[MAX_CMD_SIZE] = {0};
 	char cmd[MAX_CMD_SIZE] = {0};
 	char conf_file[MAX_CONF_SIZE] = {0};
@@ -26718,16 +28152,16 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
     int bandwidth = 0;
     BOOL curr_gOnly, curr_nOnly, curr_acOnly, curr_axOnly;
     char platform_name[MAX_BUF_SIZE] = {0};
+	char value[MAX_BUF_SIZE] = {0};
 
 	g_puncture_bitmap_flag = 1 ;
 
+    if(channelMode == NULL)
+    {
+        return RETURN_ERR;
+    }
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d:%d:%s,%u\n",__func__, __LINE__,
 			radioIndex,channelMode,pureMode);
-
-	if(channelMode == NULL)
-	{
-		return RETURN_ERR;
-	}
 
 	radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
 
@@ -26749,8 +28183,10 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
 		ptr = RADIO_VAPS_2G;
 	}else if (radioIndex == wifi_radios.index_5g){
 		ptr = RADIO_VAPS_5G;
+#if (MAX_NUM_RADIOS == 3)
 	}else if (radioIndex == wifi_radios.index_6g){
 		ptr = RADIO_VAPS_6G;
+#endif
 	}
 
     ret = qca_GetInterfaceName(apIndex, interface_name);
@@ -26791,16 +28227,8 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
         }
 
 	    memset(cmd, 0, sizeof(cmd));
-	    snprintf(cmd,sizeof(cmd),"syscfg set nl80211-phyMode-%s%d-mode %s",
-	    		AP_PREFIX, apIndex,channel_mode);
-
-	    ret = _syscmd(cmd, buf, sizeof(buf));
-	    if (ret != 0)
-	    {
-	    	return RETURN_ERR;
-	    }
-
-	    ret = _syscmd("syscfg commit", buf, sizeof(buf));
+	    snprintf(cmd,sizeof(cmd),"nl80211-phyMode-%s%d-mode",AP_PREFIX, apIndex);
+	    ret = qcconfig_set_param(cmd, channel_mode);
 	    if (ret != 0)
 	    {
 	    	return RETURN_ERR;
@@ -26812,10 +28240,10 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
 				return RETURN_ERR;
 			}
 
-			snprintf(cmd, sizeof(cmd), "syscfg set wifi%d-11BEenabled 1", radioIndex);
-			system(cmd);
-			snprintf(cmd, sizeof(cmd), "syscfg set wireless.wifi%d.mloenabled 1", radioIndex);
-			system(cmd);
+			snprintf(cmd, sizeof(cmd), "wifi%d-11BEenabled", radioIndex);
+			qcconfig_set_param(cmd, "1");
+			snprintf(cmd, sizeof(cmd), "wireless.wifi%d.mloenabled", radioIndex);
+			qcconfig_set_param(cmd, "1");
 			g_11be_mode[radioIndex] = 1;
 		}
 	}
@@ -26833,21 +28261,15 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
             }
 
 	        memset(cmd, 0, sizeof(cmd));
-	        snprintf(cmd,sizeof(cmd),"syscfg set nl80211-phyMode-%s%d-mode %s",
-	        		AP_PREFIX, apIndex,channel_mode);
+	        snprintf(cmd,sizeof(cmd),"nl80211-phyMode-%s%d-mode",AP_PREFIX, apIndex);
 
-	        ret = _syscmd(cmd, buf, sizeof(buf));
+	        ret = qcconfig_set_param(cmd, channel_mode);
 	        if (ret != 0)
 	        {
 	        	return RETURN_ERR;
 	        }
 
-	        ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	        if (ret != 0)
-	        {
-	        	return RETURN_ERR;
-	        }
-        }
+             }
 		if(current_be_mode) {
 		    if(wifi_DisableRadioMode11be(radioIndex) == RETURN_ERR)
                 return RETURN_ERR;
@@ -26979,10 +28401,13 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
         bandwidth = get_bandwidth_from_rdk_mode(channelMode);
         wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Current channel: %d New bandwidth: %d",
                                             __func__, __LINE__, curr_channel, bandwidth);
+#if (MAX_NUM_RADIOS == 3)
         if (radioIndex == wifi_radios.index_6g) {
             snprintf(cmd, sizeof(cmd), "cfg80211tool %s doth_ch_chwidth %d 5 %d 3", interface_name,
                 curr_channel, bandwidth);
-        } else {
+        } else
+#endif
+        {
             snprintf(cmd, sizeof(cmd), "cfg80211tool %s doth_ch_chwidth %d 5 %d", interface_name,
                 curr_channel, bandwidth);
         }
@@ -26997,6 +28422,7 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
         g_reload_oneshot = 0;
     }
 
+#if (MAX_NUM_RADIOS == 3)
 	if (radioIndex == wifi_radios.index_6g) {
     	    for (int i = 0; i < MAX_VAP_PER_RADIO_INTERFACES; i++) {
 	        if(isValidAPIndex(*(ptr+i))) {
@@ -27004,12 +28430,12 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
 		}
 	    }
 	}
+#endif
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd),"syscfg set nl80211-phyMode-%s%d-mode %s",
-			AP_PREFIX, apIndex,channel_mode);
+	snprintf(cmd,sizeof(cmd),"nl80211-phyMode-%s%d-mode",AP_PREFIX, apIndex);
 
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	ret = qcconfig_set_param(cmd, channel_mode);
 	if (ret != 0)
 	{
 		return RETURN_ERR;
@@ -27063,10 +28489,10 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
     }
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-pureg %d",
-			AP_PREFIX, apIndex, gOnly_flag);
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if (ret != 0)
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pureg",AP_PREFIX, apIndex);
+        snprintf(value, sizeof(value), "%d", gOnly_flag);
+        ret = qcconfig_set_param(cmd, value);
+        if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
@@ -27087,9 +28513,9 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
     }
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-puren %d",
-			AP_PREFIX, apIndex, nOnly_flag);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", nOnly_flag);
+	ret = qcconfig_set_param(cmd, value);
 	if (ret != 0)
 	{
 		return RETURN_ERR;
@@ -27112,9 +28538,9 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
     }
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set nl80211-vap-%s%d-pure11ac %d",
-			AP_PREFIX, apIndex, acOnly_flag);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ac",AP_PREFIX, apIndex);
+	snprintf(value, sizeof(value), "%d", acOnly_flag);
+	ret = qcconfig_set_param(cmd, value);
 	if (ret != 0)
 	{
 		return RETURN_ERR;
@@ -27135,13 +28561,7 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
             return RETURN_ERR;
         }
     }
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if (ret != 0)
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"RETURN_OK, Exiting %s:%d",
 			__func__, __LINE__);
 	return RETURN_OK;
@@ -27149,10 +28569,12 @@ INT wifi_setRadioMode(INT radioIndex, CHAR *channelMode, unsigned int pureMode)
 
 int wifi_setRadioRxChainMask(int radioIndex, int numStreams)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_RXCHAINMASK;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,radioIndex,numStreams);
 
@@ -27169,30 +28591,51 @@ int wifi_setRadioRxChainMask(int radioIndex, int numStreams)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd),"syscfg set nl80211-radio-%s%d-rxchainmask %d",RADIO_PREFIX, radioIndex, numStreams);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd,sizeof(cmd),"nl80211-radio-%s%d-rxchainmask",RADIO_PREFIX, radioIndex);
+	snprintf(value, sizeof(value), "%d", numStreams);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
 }
 
+int qca_wifi_setRadioRxChainSoft(int radioIndex, int numStreams)
+{
+#if 0
+    char cmd[MAX_CMD_SIZE] = {0};
+    int ret = 0;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_RXCHAINSOFT;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,radioIndex,numStreams);
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    if(radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd,sizeof(cmd),"%s%d",RADIO_PREFIX,radioIndex);
+    if((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &numStreams, sizeof(numStreams))) < 0) {
+        return RETURN_ERR;
+    }
+#endif
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
+}
+
 int wifi_setRadioTxChainMask(int radioIndex, int numStreams)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
 	int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_TXCHAINMASK;
+	char value[MAX_BUF_SIZE] = {0};
 
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,radioIndex,numStreams);
 
@@ -27209,22 +28652,41 @@ int wifi_setRadioTxChainMask(int radioIndex, int numStreams)
 	}
 
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd),"syscfg set nl80211-radio-%s%d-txchainmask %d",RADIO_PREFIX, radioIndex, numStreams);
-
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
+	snprintf(cmd,sizeof(cmd),"nl80211-radio-%s%d-txchainmask",RADIO_PREFIX, radioIndex);
+	snprintf(value, sizeof(value), "%d", numStreams);
+	ret = qcconfig_set_param(cmd, value);
+	if (ret != 0)
 	{
 		return RETURN_ERR;
 	}
-
-	ret = _syscmd("syscfg commit", buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		return RETURN_ERR;
-	}
-
+#endif
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
 	return RETURN_OK;
+}
+
+int qca_wifi_setRadioTxChainSoft(int radioIndex, int numStreams)
+{
+#if 0
+    char cmd[MAX_CMD_SIZE] = {0};
+    int ret = 0;
+    int param = OL_ATH_PARAM_SHIFT | OL_ATH_PARAM_TXCHAINSOFT;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d:%d\n",__func__, __LINE__,radioIndex,numStreams);
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    if(radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd,sizeof(cmd),"%s%d",RADIO_PREFIX,radioIndex);
+    if((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, MLO_INVALID_LINK_ID, param, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION, QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS, &numStreams, sizeof(numStreams))) < 0) {
+        return RETURN_ERR;
+    }
+#endif
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
 }
 
 void wlan_bitrate_to_operated_standards_string(char *bitrate, char *string, char *freq)
@@ -27242,55 +28704,6 @@ void wlan_wireless_mode_to_supported_standards_string(char *wireless_mode, char 
 
 }
 
-INT wifi_addApAclDevice(INT apIndex, CHAR *DeviceMacAddress)
-{
-    int ret = -1;
-    char acl_file[MAX_BUF_SIZE];
-    char interface_name[IFNAMSIZ] = {0};
-    int link = -1;
-    uint8_t macaddr[MACADDRESS_SIZE] = {0};
-
-    wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d", __func__, __LINE__);
-    if (DeviceMacAddress == NULL) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Null value in MacAddress",
-            __func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    if(!isValidAPIndex(apIndex)) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value %d",
-            __func__, __LINE__, apIndex);
-        return RETURN_ERR;
-    }
-
-    if (sscanf(DeviceMacAddress, "%02X:%02X:%02X:%02X:%02X:%02X",&macaddr[0], &macaddr[1],
-        &macaddr[2],&macaddr[3], &macaddr[4], &macaddr[5]) != 6) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid MAC address: %s", __func__,
-            __LINE__, DeviceMacAddress);
-        return RETURN_ERR;
-    }
-
-    ret = qca_GetCfg80211InterfaceName(apIndex, interface_name);
-    if(ret == RETURN_ERR) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d error getting ifname", __func__,
-            __LINE__);
-        return RETURN_ERR;
-    }
-
-    link = qca_GetMldLink(apIndex);
-
-    if (ret = (send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx,
-        interface_name, link, 0, QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION,
-        QCA_NL80211_VENDORSUBCMD_ADDMAC, &macaddr, MACADDRESS_SIZE)) < 0) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Error adding mac to ACL",
-            __func__, __LINE__);
-        return RETURN_ERR;
-    }
-    wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d",__func__, __LINE__);
-
-    return RETURN_OK;
-}
-
 int wifi_createAp(int apIndex, int radioIndex, char *essid, unsigned char hideSsid)
 {
         return RETURN_ERR;
@@ -27303,6 +28716,7 @@ int wifi_enableGreylistAccessControl(unsigned char enable)
 
 int wifi_getApDASRadiusServer(int apIndex, char *IP_output, unsigned int *Port_output, char *RadiusdasSecret_output)
 {
+#if 0
        char conf_file[MAX_CONF_SIZE] = {0};
        char buf[MAX_BUF_SIZE] = {0};
        int ret = 0;
@@ -27344,7 +28758,7 @@ int wifi_getApDASRadiusServer(int apIndex, char *IP_output, unsigned int *Port_o
        }
 
        *Port_output = atoi(buf);
-
+#endif
        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
        return RETURN_OK;
 }
@@ -27386,6 +28800,7 @@ int wifi_getRadioStatsReceivedSignalLevel(int radioIndex, int signalIndex, int *
 
 INT wifi_getRadioUpTime(INT radioIndex, ULONG *output)
 {
+#if 0
 	char cmd[MAX_CMD_SIZE] = {0};
 	int apIndex = 0;
 	int ret = 0;
@@ -27434,7 +28849,7 @@ INT wifi_getRadioUpTime(INT radioIndex, ULONG *output)
 
 	uptime_seconds = ((hrs * 3600) + (min * 60) + (sec));
 	*output = uptime_seconds;
-
+#endif
 	return RETURN_OK;
 }
 
@@ -27476,7 +28891,11 @@ int wifi_getWifiTrafficStats(int apIndex, wifi_trafficStats_t *output_struct)
 	snprintf(cmd, sizeof(cmd), "apstats -v -i %s%d",AP_PREFIX, apIndex);
 
     fp = popen(cmd,"r");
-
+    if (fp == NULL)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Executing %s Failed", __func__, __LINE__, cmd);
+        return RETURN_ERR;
+    }
     while(!feof(fp))
     {
         fgets(cmd,sizeof(buf),fp);
@@ -27571,6 +28990,7 @@ int qca_syscfg_wirelss_update()
     int radio_idx;
     int be_enabled = 0;
     char mld_ifname[IFNAMSIZ];
+    char setValue[MAX_BUF_SIZE] = {0};
 
     snprintf(cmd, sizeof(cmd), "ip link show | grep ' wifi'| awk -F': ' '{print $2}' |tr \"\\n\" ' '");
     ret = _syscmd(cmd, wifi_list, sizeof(wifi_list));
@@ -27583,8 +29003,8 @@ int qca_syscfg_wirelss_update()
     while (Radio_name != NULL) {
         be_enabled = 0;
         memset(cmd, '\0', sizeof(cmd));
-        snprintf(cmd, sizeof(cmd), "syscfg get wireless.%s.vifs",Radio_name);
-        ret = _syscmd(cmd, vap_list, sizeof(vap_list));
+        snprintf(cmd, sizeof(cmd), "wireless.%s.vifs",Radio_name);
+        ret = qcconfig_get_param(cmd, vap_list, sizeof(vap_list));
         if ((ret != 0) && (strlen(buf) == 0)) {
             return RETURN_ERR;
         }
@@ -27594,75 +29014,85 @@ int qca_syscfg_wirelss_update()
         rest1 = vap_list;
         ifname = strtok_r(rest1, " ", &rest1);
         while (ifname != NULL) {
+	    memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.%s.MapBSSType",ifname);
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "wireless.%s.MapBSSType",ifname);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             buf[strcspn(buf, "\n")] = '\0';
             MapBSSType = atoi(buf);
+	    memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg get extender.sta_vap");
-            _syscmd(cmd, buf, sizeof(buf));
+            snprintf(cmd, sizeof(cmd), "extender.sta_vap");
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             buf[strcspn(buf, "\n")] = '\0';
             if(strncmp(ifname,buf,strlen(ifname)) == 0) {
-                snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.MapBSSType %d", ifname, MAP_BSS_TYPE_BSTA);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s.MapBSSType", ifname);
+                snprintf(setValue, sizeof(setValue),"%d", MAP_BSS_TYPE_BSTA);
+                ret = qcconfig_set_param(cmd,setValue);
+                if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                     return RETURN_ERR;
                 }
             } else {
-                snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.MapBSSType %d", ifname, (MapBSSType != 0)? MapBSSType: MAP_BSS_TYPE_FRONTHAUL);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0)) {
+                snprintf(cmd, sizeof(cmd), "wireless.%s.MapBSSType", ifname);
+		snprintf(setValue, sizeof(setValue), "%d", (MapBSSType != 0)? MapBSSType: MAP_BSS_TYPE_FRONTHAUL);
+                ret = qcconfig_set_param(cmd,setValue);
+                if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                     return RETURN_ERR;
                 }
             }
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s wifi-iface", ifname);
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0)) {
+	    memset(cmd, '\0', sizeof(cmd));
+            snprintf(cmd, sizeof(cmd), "wireless.%s", ifname);
+	    ret = qcconfig_set_param(cmd,"wifi-iface");
+            if (ret != 0) {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 return RETURN_ERR;
             }
+	    memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.TYPE wifi-iface", ifname);
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0)) {
+            snprintf(cmd, sizeof(cmd), "wireless.%s.TYPE", ifname);
+            ret = qcconfig_set_param(cmd,"wifi-iface");
+            if (ret != 0) {
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             }
+	    memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.device %s", ifname, Radio_name);
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0)) {
+            snprintf(cmd, sizeof(cmd), "wireless.%s.device", ifname);
+	    ret = qcconfig_set_param(cmd,Radio_name);
+            if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             }
+	    memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.ifname %s", ifname, ifname);
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0)) {
+	    snprintf(cmd, sizeof(cmd), "wireless.%s.ifname", ifname);
+            ret = qcconfig_set_param(cmd,ifname);
+            if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             }
             // mode
+	    memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg get wireless.%s.MapBSSType",ifname);
-            _syscmd(cmd, buf, sizeof(buf));
+	    snprintf(cmd, sizeof(cmd), "wireless.%s.MapBSSType",ifname);
+            qcconfig_get_param(cmd, buf, sizeof(buf));
             buf[strcspn(buf, "\n")] = '\0';
             MapBSSType = atoi(buf);
             if (MapBSSType == MAP_BSS_TYPE_BSTA) {
-                snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.mode sta", ifname);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0)) {
+	    snprintf(cmd, sizeof(cmd), "wireless.%s.mode", ifname);
+            ret = qcconfig_set_param(cmd,"sta");
+                if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 }
             } else {
-                snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.mode ap", ifname);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s.mode", ifname);
+                ret = qcconfig_set_param(cmd,"ap");
+                if (ret != 0) {
                      wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 }
             }
             if (be_enabled == 0) {
+		memset(cmd, '\0', sizeof(cmd));
                 memset(buf, '\0', sizeof(buf));
                 snprintf(cmd, sizeof(cmd), "cat /sys/class/net/%s/upper_b*/uevent | grep INTERFACE | cut -d '=' -f 2-", ifname);
                 ret = _syscmd(cmd, buf, sizeof(buf));
@@ -27673,9 +29103,10 @@ int qca_syscfg_wirelss_update()
                         wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 }
             } else {
+		memset(cmd, '\0', sizeof(cmd));
                 memset(buf, '\0', sizeof(buf));
-                snprintf(cmd, sizeof(cmd), "syscfg get wireless.%s.mld", ifname);
-                _syscmd(cmd, buf, sizeof(buf));
+                snprintf(cmd, sizeof(cmd), "wireless.%s.mld", ifname);
+                qcconfig_get_param(cmd, buf, sizeof(buf));
                 buf[strcspn(buf, "\n")] = '\0';
                 if(strlen(buf) > 0) {
                     strlcpy(mld_ifname, buf, IFNAMSIZ);
@@ -27685,10 +29116,10 @@ int qca_syscfg_wirelss_update()
                 }
             }
             if (strlen(buf) > 0) {
-                snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.network %s", ifname, buf);
+		snprintf(cmd, sizeof(cmd), "wireless.%s.network", ifname);
                 wifi_hal_dbg_print(WIFI_HAL_ERR,"  Network cmd [%s]", cmd);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0)) {
+                ret = qcconfig_set_param(cmd,buf);
+                if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 }
             } else {
@@ -27697,12 +29128,6 @@ int qca_syscfg_wirelss_update()
             ifname = strtok_r(NULL, " ", &rest1);
         }
         Radio_name = strtok_r(NULL, " ", &rest);
-    }
-    memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg commit");
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
     }
 
     return RETURN_OK;
@@ -27720,11 +29145,15 @@ int qca_ezmesh_wireless_section_sync()
 	char wifi_list[MAX_BUF_SIZE] = {0};
 	char radio_2g[10] = {0};
 	char radio_5g[10] = {0};
+#if (MAX_NUM_RADIOS == 3)
 	char radio_6g[10] = {0};
+#endif
 	char virtual_vap[10] = {0};
 	char vifs_2g[MAX_CMD_SIZE] = {0};
 	char vifs_5g[MAX_CMD_SIZE] = {0};
+#if (MAX_NUM_RADIOS == 3)
 	char vifs_6g[MAX_CMD_SIZE] = {0};
+#endif
 	char *vifs = NULL;
 	char *ifname=NULL;
 	char* rest = NULL;
@@ -27755,8 +29184,8 @@ int qca_ezmesh_wireless_section_sync()
 		memset(cmd,0,sizeof(cmd));
 		memset(buf,0,sizeof(buf));
 
-		snprintf(cmd,sizeof(cmd),"syscfg get wireless.%s.enable",ifname);
-		ret = _syscmd(cmd, buf, sizeof(buf));
+		snprintf(cmd,sizeof(cmd),"wireless.%s.enable",ifname);
+		ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 		buf[strcspn(buf, "\n")] = '\0';
 		if ((ret != 0) && (strlen(buf) == 0))
 		{
@@ -27787,10 +29216,11 @@ int qca_ezmesh_wireless_section_sync()
 			else if (frequency == 5) {
 				strlcpy(radio_5g,ifname,sizeof(radio_5g));
 			}
+#if (MAX_NUM_RADIOS == 3)
 			else if (frequency == 6) {
 				strlcpy(radio_6g,ifname,sizeof(radio_6g));
 			}
-
+#endif
 		}
 
 		ifname = strtok_r(NULL, " ", &rest);
@@ -27804,7 +29234,7 @@ int qca_ezmesh_wireless_section_sync()
 		snprintf(cmd, sizeof(cmd), "ip link show | grep '%s'| awk -F': ' '{print $2}' |tr \"\\n\" ' '",AP_PREFIX);
 	}
 	else{
-		snprintf(cmd, sizeof(cmd), "ip link show | grep 'mld'| awk -F': ' '{print $2}' | sort -V | tr \"\\n\" ' '");
+		snprintf(cmd, sizeof(cmd), "ip link show | grep 'mld'| awk -F': ' '{print $2}' | grep -v '\\.' | sort -V | tr \"\\n\" ' '");
 	}
 
 	ret = _syscmd(cmd, vap_list, sizeof(vap_list));
@@ -27813,6 +29243,13 @@ int qca_ezmesh_wireless_section_sync()
 		return RETURN_ERR;
 	}
 	vap_list[strcspn(vap_list, "\n")] = '\0';
+
+    snprintf(cmd, sizeof(cmd), "wireless.mld.device");
+    ret = qcconfig_set_param(cmd, vap_list);
+    if (ret != 0)
+    {
+        return RETURN_ERR;
+    }
 
 	rest = vap_list;
 
@@ -27823,8 +29260,8 @@ int qca_ezmesh_wireless_section_sync()
 			memset(cmd,0,sizeof(cmd));
 			memset(buf,0,sizeof(buf));
 			if(!(strncmp(ifname,"mld",strlen("mld")) == 0)){
-				snprintf(cmd,sizeof(cmd),"syscfg get wireless.%s.MapBSSType",ifname);
-				ret = _syscmd(cmd, buf, sizeof(buf));
+				snprintf(cmd,sizeof(cmd),"wireless.%s.MapBSSType",ifname);
+				ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 				buf[strcspn(buf, "\n")] = '\0';
 				if ((ret != 0) && (strlen(buf) == 0))
 				{
@@ -27834,8 +29271,8 @@ int qca_ezmesh_wireless_section_sync()
 				memset(cmd,0,sizeof(cmd));
 				memset(buf,0,sizeof(buf));
 
-				snprintf(cmd,sizeof(cmd),"syscfg get wireless.%s.wsplcd_unmanaged",ifname);
-				ret = _syscmd(cmd, buf, sizeof(buf));
+				snprintf(cmd,sizeof(cmd),"wireless.%s.wsplcd_unmanaged",ifname);
+				ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 				buf[strcspn(buf, "\n")] = '\0';
 				if ((ret != 0) && (strlen(buf) == 0))
 				{
@@ -27855,7 +29292,7 @@ int qca_ezmesh_wireless_section_sync()
 			memset(buf,0,sizeof(buf));
 
 			if(strncmp(ifname,"mld",strlen("mld")) == 0){
-				snprintf(cmd, sizeof(cmd), "ip link show up | grep -i \"state up\" | grep -c %s:", ifname);
+				snprintf(cmd, sizeof(cmd), "ip link show up | grep -i \"state up\" | grep -i \"master\" | grep -c %s:", ifname);
 				ret = _syscmd(cmd, buf, sizeof(buf));
 				if ((ret != 0) && (strlen(buf) == 0))
 				{
@@ -27895,11 +29332,13 @@ int qca_ezmesh_wireless_section_sync()
 								strlcat(vifs_5g, inf, MAX_CMD_SIZE);
 								strlcat(vifs_5g, " ", MAX_CMD_SIZE);
 							}
+#if (MAX_NUM_RADIOS == 3)
 							else if (atoi(buf) == 6)
 							{
 								strlcat(vifs_6g, inf, MAX_CMD_SIZE);
 								strlcat(vifs_6g, " ", MAX_CMD_SIZE);
 							}
+#endif
 						}
 					}
 				}
@@ -27920,11 +29359,12 @@ int qca_ezmesh_wireless_section_sync()
 					strlcat(vifs_5g, ifname, MAX_CMD_SIZE);
 					strlcat(vifs_5g, " ", MAX_CMD_SIZE);
 				}
+#if (MAX_NUM_RADIOS == 3)
 				else if (!strncmp(buf ,radio_6g, sizeof(buf))) {
 					strlcat(vifs_6g, ifname, MAX_CMD_SIZE);
 					strlcat(vifs_6g, " ", MAX_CMD_SIZE);
 				}
-
+#endif
 			}
 		}
 		ifname = strtok_r(NULL, " ", &rest);
@@ -27933,20 +29373,24 @@ int qca_ezmesh_wireless_section_sync()
 	memset(cmd,0,sizeof(cmd));
 	memset(buf,0,sizeof(buf));
 
+#if (MAX_NUM_RADIOS == 3)
 	snprintf(wireless_sec, sizeof(wireless_sec), "%s %s%s %s%s %s",radio_2g,vifs_2g,radio_5g,vifs_5g,radio_6g,vifs_6g);
-	snprintf(cmd, sizeof(cmd), "syscfg set wireless_section \"%s\"",wireless_sec);
-	system(cmd);
+#else
+    snprintf(wireless_sec, sizeof(wireless_sec), "%s %s%s %s",radio_2g,vifs_2g,radio_5g,vifs_5g);
+#endif
+	snprintf(cmd, sizeof(cmd), "wireless_section");
+	qcconfig_set_param(cmd, wireless_sec);
 	memset(cmd, '\0', sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.vifs \"%s\"", radio_2g, vifs_2g);
-	system(cmd);
+	snprintf(cmd, sizeof(cmd), "wireless.%s.vifs", radio_2g);
+	qcconfig_set_param(cmd, vifs_2g);
 	memset(cmd, '\0', sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.vifs \"%s\"", radio_5g, vifs_5g);
-	system(cmd);
+	snprintf(cmd, sizeof(cmd), "wireless.%s.vifs", radio_5g);
+	qcconfig_set_param(cmd, vifs_5g);
 	memset(cmd, '\0', sizeof(cmd));
-	snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.vifs \"%s\"", radio_6g, vifs_6g);
-	system(cmd);
-	snprintf(cmd, sizeof(cmd), "syscfg commit");
-	system(cmd);
+#if (MAX_NUM_RADIOS == 3)
+	snprintf(cmd, sizeof(cmd), "wireless.%s.vifs", radio_6g);
+#endif
+	qcconfig_set_param(cmd, vifs_6g);
 	return RETURN_OK;
 }
 #if 0
@@ -28005,7 +29449,6 @@ int wifi_wireless_section_update(int apIndex)
 	}
 	return RETURN_OK;
 }
-#endif
 int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 {
 	int i, apIndex, ret,enable,acl_mode;
@@ -28014,6 +29457,8 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 	char conf_file[MAX_CONF_SIZE] = {0};
 	char radio_name[8] = {0};
 	char buf_radio[MAX_BUF_SIZE] = {0};
+	char mld_ifname[MAX_BUF_SIZE] = {0};
+	char setvalue[MAX_BUF_SIZE] = {0};
 	char buf_vifs[MAX_BUF_SIZE] = {0};
 	char temp[MAX_BUF_SIZE] = {0};
 	char mac_addr[MAX_BUF_SIZE] = {0};
@@ -28022,10 +29467,11 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 	int  len = 0;
 	int value;
 	char old_ssid[256];
-        int ssid_changed = 0;
+	int ssid_changed = 0;
 	int be_enabled = 0;
 	int radioIndex, mld_index, j;
 	char interface_name[IFNAMSIZ] = {0};
+	int mld_idx = -1;
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d radioIndex: %d\n",__func__, __LINE__,index);
 
@@ -28047,23 +29493,29 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		    wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d be_enabled: %d\n",__func__, __LINE__, be_enabled);
 			if(map->vap_array[i].u.bss_info.enabled)
 			{
-				snprintf(cmd, sizeof(cmd), "syscfg set wireless.ath%d.MapBSSType %d", apIndex, MAP_BSS_TYPE_FRONTHAUL);
+				snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", apIndex);
+				snprintf(setvalue, sizeof(setvalue),"%d", MAP_BSS_TYPE_FRONTHAUL);
 			}
 			else
 			{
-				snprintf(cmd, sizeof(cmd), "syscfg set wireless.ath%d.MapBSSType %d", apIndex, MAP_BSS_TYPE_TEARDOWN);
+				snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", apIndex);
+				snprintf(setvalue, sizeof(setvalue),"%d", MAP_BSS_TYPE_TEARDOWN);
 			}
-
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0)) {
-                return RETURN_ERR;
-            }
+		    ret = qcconfig_set_param(cmd,setvalue);
+		    if (ret != 0)
+		    {
+			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
+			return RETURN_ERR;
+		    }
 		}
 		else
 		{
 		    wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d be_enabled: %d\n",__func__, __LINE__, be_enabled);
 			if(qca_GetMldIndex(apIndex, &mld_index) != RETURN_OK)
-				return RETURN_ERR;
+			{
+				wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Failed to fetch mld index for apIndex %d\n",__func__, __LINE__, apIndex);
+				continue;
+			}
 
 			if(map->vap_array[i].u.bss_info.enabled)
 			{
@@ -28071,9 +29523,10 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 				{
 					if(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j] != -1)
 					{
-						snprintf(cmd, sizeof(cmd), "syscfg set wireless.ath%d.MapBSSType %d", g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j] , MAP_BSS_TYPE_FRONTHAUL);
-						ret = _syscmd(cmd, buf, sizeof(buf));
-						if ((ret != 0) && (strlen(buf) == 0)) {
+						snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j]);
+						snprintf(setvalue, sizeof(setvalue),"%d", MAP_BSS_TYPE_FRONTHAUL);
+						ret = qcconfig_set_param(cmd,setvalue);
+						if (ret != 0) {
 							wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 							return RETURN_ERR;
 						}
@@ -28086,9 +29539,10 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 				{
 					if(g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j] != -1)
 					{
-						snprintf(cmd, sizeof(cmd), "syscfg set wireless.ath%d.MapBSSType %d", g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j], MAP_BSS_TYPE_TEARDOWN);
-						ret = _syscmd(cmd, buf, sizeof(buf));
-						if ((ret != 0) && (strlen(buf) == 0)) {
+						snprintf(cmd, sizeof(cmd), "wireless.ath%d.MapBSSType", g_wifi_singleWiPhy.mldInfo[mld_index].vapIndex[j]);
+						snprintf(setvalue, sizeof(setvalue),"%d", MAP_BSS_TYPE_TEARDOWN);
+						ret = qcconfig_set_param(cmd,setvalue);
+						if (ret != 0) {
 							wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 							return RETURN_ERR;
 						}
@@ -28097,12 +29551,22 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 			}
 		}
 
-		memset(buf, 0, sizeof(buf));
-		ret = _syscmd("syscfg commit", buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
-			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
-			return RETURN_ERR;
-		}
+        if(map->vap_array[i].u.bss_info.mld_info.common_info.mld_id == -1)
+        {
+            mld_idx = apIndex;
+        }
+        else
+        {
+            mld_idx = map->vap_array[i].u.bss_info.mld_info.common_info.mld_id + MAX_SLO_VAP_IDX;
+        }
+        snprintf(cmd,sizeof(cmd),"wireless.ath%d.mld",apIndex);
+	snprintf(setvalue, sizeof(setvalue),"mld%d", mld_idx);
+        ret = qcconfig_set_param(cmd,setvalue);
+	if (ret != 0)
+	{
+		wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
+		return RETURN_ERR;
+	}
 
 		ret=wifi_getSSIDName(apIndex, old_ssid);
                 if (ret != RETURN_OK) {
@@ -28112,8 +29576,8 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
                 {
                         ssid_changed = 1;
                 }
-                snprintf(cmd,sizeof(cmd),"syscfg get wireless.atf.enable");
-                ret = _syscmd(cmd, buf, sizeof(buf));
+                snprintf(cmd,sizeof(cmd),"wireless.atf.enable");
+                ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                 if ((ret != 0) && (strlen(buf) == 0)) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                 }
@@ -28208,9 +29672,12 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		if (isValidAPIndex(apIndex)) {
 			memset(cmd, '\0', sizeof(cmd));
 			memset(buf, '\0', sizeof(buf));
-			snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.disabled %d", vap_name, !map->vap_array[i].u.bss_info.enabled);
-			ret = _syscmd(cmd, buf, sizeof(buf));
-			if ((ret != 0) && (strlen(buf) == 0)) {
+			memset(setvalue, '\0', sizeof(setvalue));
+			snprintf(cmd, sizeof(cmd), "wireless.%s.disabled", vap_name);
+			snprintf(setvalue,sizeof(setvalue),"%d",!map->vap_array[i].u.bss_info.enabled);
+			ret = qcconfig_set_param(cmd,setvalue);
+			if (ret != 0)
+			{
 				wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 				return RETURN_ERR;
 			}
@@ -28232,7 +29699,11 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		snprintf(cmd, sizeof(cmd), "syscfg get wireless.%s.vifs", radio_name);
 		ret = _syscmd(cmd, buf, sizeof(buf));
 		len = strlen(buf);
-		buf[len-1]= '\0';
+                if (len > 0) {
+                    buf[len-1]= '\0';
+                } else {
+                    wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: Array size passed wrong, Exiting %s:%d\n",__func__, __LINE__);
+                }
 
 		memset(buf_vifs, '\0', sizeof(buf_vifs));
 		strlcpy(buf_vifs, buf, sizeof(buf_vifs));
@@ -28258,36 +29729,37 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		// VAP Configuration
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s wifi-iface", vap_name);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s", vap_name);
+		ret = qcconfig_set_param(cmd,"wifi-iface");
+		if (ret != 0)
+		{
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 			return RETURN_ERR;
 		}
 
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.TYPE wifi-iface", vap_name);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s.TYPE", vap_name);
+		ret = qcconfig_set_param(cmd,"wifi-iface");
+		if (ret != 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 			//return RETURN_ERR;
 		}
 
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.device %s", vap_name, radio_name);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s.device", vap_name);
+		ret = qcconfig_set_param(cmd,radio_name);
+		if (ret != 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 			//return RETURN_ERR;
 		}
 
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.ifname %s", vap_name, vap_name);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s.ifname", vap_name);
+		ret = qcconfig_set_param(cmd,vap_name);
+		if (ret != 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 			//return RETURN_ERR;
 		}
@@ -28310,29 +29782,23 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		// wps_pbc
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.wps_pbc %d", vap_name, map->vap_array[i].u.bss_info.wps.enable);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		memset(setvalue, '\0', sizeof(setvalue));
+		snprintf(cmd, sizeof(cmd), "wireless.%s.wps_pbc", vap_name);
+		snprintf(setvalue, sizeof(setvalue), "%d", map->vap_array[i].u.bss_info.wps.enable);
+		ret = qcconfig_set_param(cmd,setvalue);
+		if (ret != 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 		}
 
 		// mode
 		memset(cmd, '\0', sizeof(cmd));
 		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.mode ap", vap_name);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		snprintf(cmd, sizeof(cmd), "wireless.%s.mode", vap_name);
+		ret = qcconfig_set_param(cmd,"ap");
+		if (ret != 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 		}
 
-		memset(cmd, '\0', sizeof(cmd));
-		memset(buf, '\0', sizeof(buf));
-		snprintf(cmd, sizeof(cmd), "syscfg commit");
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
-			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
-			//return RETURN_ERR;
-		}
 		//wifi_applySSIDSettings(apIndex);
 
 		if (g_reload_oneshot){
@@ -28353,7 +29819,11 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		snprintf(cmd, sizeof(cmd), "cat /sys/class/net/%s/upper_b*/uevent | grep INTERFACE | cut -d '=' -f 2-", vap_name);
 		ret = _syscmd(cmd, buf, sizeof(buf));
 		len = strlen(buf);
-		buf[len-1]= '\0';
+                if (len > 0) {
+                    buf[len-1]= '\0';
+                } else  {
+                    wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d %s is empty", __func__, __LINE__, cmd);
+                }
 		wifi_hal_dbg_print(WIFI_HAL_ERR," cmd [%s] buf[%s]", cmd, buf);
 		if ((ret != 0) && (strlen(buf) == 0)) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
@@ -28361,10 +29831,10 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		}
 
 		memset(cmd, '\0', sizeof(cmd));
-		snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.network %s", vap_name, buf);
+		snprintf(cmd, sizeof(cmd), "wireless.%s.network", vap_name);
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"  Network cmd [%s]", cmd);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0)) {
+		ret = qcconfig_set_param(cmd, buf);
+		if (ret != 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
 			//return RETURN_ERR;
 		}
@@ -28376,18 +29846,24 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
                    }
                    snprintf(cmd,sizeof(cmd),"cfg80211tool %s rrm 1", interface_name);
 		system(cmd);
+
+        if (qca_beacon_rate_support(apIndex) != RETURN_OK ) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Error configuring beacon rate for index %d",
+                __func__, __LINE__, apIndex);
+        }
 	}
 
 	if(global_boot_time_trigger)
 	{
-		snprintf(cmd, sizeof(cmd), "syscfg get ACS_global_Enable-%s%d-mode",RADIO_PREFIX,index);
-		_syscmd(cmd, buf, sizeof(buf));
+		snprintf(cmd, sizeof(cmd), "ACS_global_Enable-%s%d-mode",RADIO_PREFIX,index);
+		memset(buf, 0, sizeof(buf));
+		qcconfig_get_param(cmd, buf, sizeof(buf));
 		value = atoi(buf);
 		if (value == 1)
 		{
 			global_acs_syscfg_enable =1;
 			wifi_setRadioAutoChannelEnable(index,1);
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
 			if(index == RDK_6G_RADIO)
 			{
 				global_boot_time_trigger = 0;
@@ -28409,9 +29885,10 @@ int wifi_createVAP(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 	return RETURN_OK;
 }
 
+#endif
 static void qca_getIndextoCopy(int apIndex, int* indexToCopy)
 {
-#ifndef _PLATFORM_IPQ807x
+#if !defined (_PLATFORM_IPQ807x) && (MAX_NUM_RADIOS == 3)
 	if((apIndex >= MIN_6G_ADD_VAP_IDX && apIndex <= MAX_6G_ADD_VAP_IDX) || (apIndex == MAX_ADDITIONAL_VAP_IDX))
 	{
 		*indexToCopy = PRI_6G;
@@ -28550,16 +30027,14 @@ static int qca_createVapSetCfg(int apIndex, int indexToCopy)
 		return RETURN_ERR;
 	}
 
-	snprintf(cmd,sizeof(cmd),"syscfg show | grep nl80211 | grep -w %s%d | sed 's/^/syscfg set /' | sed 's/%s%d/%s%d/g' > %s",
-			AP_PREFIX, indexToCopy, AP_PREFIX, indexToCopy, AP_PREFIX, apIndex, temp_file);
+	snprintf(cmd,sizeof(cmd),"qc-config show | grep nl80211 | grep -w %s%d | sed 's/^/qc-config set /' | sed 's/%s%d/%s%d/g' | sed 's/[$,]//g; s/=/ /g' > %s",AP_PREFIX, indexToCopy, AP_PREFIX, indexToCopy, AP_PREFIX, apIndex, temp_file);
 	ret = _syscmd(cmd, buf, sizeof(buf));
 	if ((ret != 0) && (strlen(buf) == 0))
 	{
 		return RETURN_ERR;
 	}
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd),"syscfg show | grep iwconfig | grep -w %s%d | sed 's/^/syscfg set /' | sed 's/%s%d/%s%d/g' >> %s",
-			AP_PREFIX, indexToCopy, AP_PREFIX, indexToCopy, AP_PREFIX, apIndex, temp_file);
+	snprintf(cmd,sizeof(cmd),"qc-config show | grep iwconfig | grep -w %s%d | sed 's/^/qc-config set /' | sed 's/%s%d/%s%d/g' | sed 's/[$,]//g; s/=/ /g'  >> %s",AP_PREFIX, indexToCopy, AP_PREFIX, indexToCopy, AP_PREFIX, apIndex, temp_file);
 	ret = _syscmd(cmd, buf, sizeof(buf));
 
 	if ((ret != 0) && (strlen(buf) == 0))
@@ -28590,16 +30065,6 @@ static int qca_createVapSetCfg(int apIndex, int indexToCopy)
 			return RETURN_ERR;
 		}
 		memset(cmd, 0, sizeof(cmd));
-	}
-	snprintf(cmd, sizeof(cmd), "syscfg commit");
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		fclose(fp);
-		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd, sizeof(cmd), "rm %s", temp_file);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		return RETURN_ERR;
 	}
 	fclose(fp);
 	memset(cmd, 0, sizeof(cmd));
@@ -28770,8 +30235,8 @@ int wifi_createDynamicVAP(int apIndex)
 	qca_getIndextoCopy(apIndex, &indexToCopy);
 	radioIndex = indexToCopy;
 
-	snprintf(cmd, sizeof(cmd), "syscfg get wifi%d-ppe_vp", radioIndex);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd), "wifi%d-ppe_vp", radioIndex);
+	ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 	if ((ret != 0) && (strlen(buf) == 0))
 	{
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
@@ -28889,16 +30354,14 @@ static int qca_deleteVapUnsetCfg(int apIndex)
 		return RETURN_ERR;
 	}
 
-	snprintf(cmd,sizeof(cmd),"syscfg show | grep nl80211 | grep -w %s%d | sed 's/^/syscfg unset /' | sed 's/=[a-z,A-Z,0-9]*$//g' > %s",
-			AP_PREFIX, apIndex, temp_file);
+	snprintf(cmd,sizeof(cmd),"qc-config show | grep nl80211 | grep -w %s%d | sed 's/^/qc-config del /' | sed 's/=[a-z,A-Z,0-9]*$//g' > %s",AP_PREFIX, apIndex, temp_file);
 	ret = _syscmd(cmd, buf, sizeof(buf));
 	if ((ret != 0) && (strlen(buf) == 0))
 	{
 		return RETURN_ERR;
 	}
 	memset(cmd, 0, sizeof(cmd));
-	snprintf(cmd,sizeof(cmd),"syscfg show | grep iwconfig | grep -w %s%d | sed 's/^/syscfg unset /' | sed 's/=[a-z,A-Z,0-9]*$//g' >> %s",
-			AP_PREFIX, apIndex, temp_file);
+	snprintf(cmd,sizeof(cmd),"qc-config show | grep iwconfig | grep -w %s%d | sed 's/^/qc-config del /' | sed 's/=[a-z,A-Z,0-9]*$//g' >> %s",AP_PREFIX, apIndex, temp_file);
 	ret = _syscmd(cmd, buf, sizeof(buf));
 
 	if ((ret != 0) && (strlen(buf) == 0))
@@ -28927,16 +30390,6 @@ static int qca_deleteVapUnsetCfg(int apIndex)
 			return RETURN_ERR;
 		}
 		memset(cmd, 0, sizeof(cmd));
-	}
-	snprintf(cmd, sizeof(cmd), "syscfg commit");
-	ret = _syscmd(cmd, buf, sizeof(buf));
-	if ((ret != 0) && (strlen(buf) == 0))
-	{
-		fclose(fp);
-		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd, sizeof(cmd), "rm %s", temp_file);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		return RETURN_ERR;
 	}
 
 	fclose(fp);
@@ -29103,7 +30556,8 @@ int wifi_getApSecurity(int ap_index, wifi_vap_security_t *security)
 			|| security->mode == wifi_security_mode_wpa2_personal
 			|| security->mode == wifi_security_mode_wpa3_personal
 			|| security->mode == wifi_security_mode_wpa3_transition
-			|| security->mode == wifi_security_mode_wpa_wpa2_personal){
+			|| security->mode == wifi_security_mode_wpa_wpa2_personal
+            || security->mode == wifi_security_mode_wpa3_compatibility ) {
 		ret=wifi_getApSecurityKeyPassphrase(ap_index,security->u.key.key);
 		if(ret == RETURN_OK)
 		{
@@ -29133,9 +30587,9 @@ int wifi_getApSecurity(int ap_index, wifi_vap_security_t *security)
 			snprintf(security->u.radius.key, sizeof(security->u.radius.key), "qrdk@123");
 			return RETURN_ERR;
 		}
-		snprintf(security->u.radius.ip, sizeof(security->u.radius.ip), IPAddress); //radiusip
+		snprintf(security->u.radius.ip, sizeof(security->u.radius.ip), "%s", IPAddress); //radiusip
 		security->u.radius.port = port; //radiusport
-		snprintf(security->u.radius.key, sizeof(security->u.radius.key), RadiusSecret); //radiuskey
+		snprintf(security->u.radius.key, sizeof(security->u.radius.key), "%s",RadiusSecret); //radiuskey
 
 		ret = wifi_getApSecuritySecondaryRadiusServer(ap_index, s_IPAddress, &s_port, s_RadiusSecret);
 		if(ret == RETURN_ERR)
@@ -29145,9 +30599,9 @@ int wifi_getApSecurity(int ap_index, wifi_vap_security_t *security)
 			snprintf(security->u.radius.s_key, sizeof(security->u.radius.s_key), "qrdk@123");
 			return RETURN_ERR;
 		}
-		snprintf(security->u.radius.s_ip, sizeof(security->u.radius.s_ip), s_IPAddress); //radiusserverip
+		snprintf(security->u.radius.s_ip, sizeof(security->u.radius.s_ip),"%s", s_IPAddress); //radiusserverip
 		security->u.radius.s_port = s_port; //radiusserverport
-		snprintf(security->u.radius.s_key, sizeof(security->u.radius.s_key), s_RadiusSecret); //radiusserverkey
+		snprintf(security->u.radius.s_key, sizeof(security->u.radius.s_key), "%s", s_RadiusSecret); //radiusserverkey
 
 		ret = wifi_getApDASRadiusServer(ap_index, _dasip, &dasport, daskey);
 		if(ret == RETURN_ERR)
@@ -29161,7 +30615,7 @@ int wifi_getApSecurity(int ap_index, wifi_vap_security_t *security)
 
 		}
 		security->u.radius.dasport = dasport; //radiusdasport
-		snprintf(security->u.radius.daskey, sizeof(security->u.radius.daskey), daskey); //radiusdaskey.
+		snprintf(security->u.radius.daskey, sizeof(security->u.radius.daskey), "%s", daskey); //radiusdaskey.
 		security->u.radius.dasip.family = wifi_ip_family_ipv4;
 		if (inet_aton(_dasip, &security->u.radius.dasip.u.IPv4addr) == 0) {
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d:%d", __func__, __LINE__, ap_index);
@@ -29372,7 +30826,14 @@ INT qca_getRadioCapabilities(int radioIndex, wifi_radio_capabilities_t *rcap)
 		wifi_hal_dbg_print(WIFI_HAL_ERR,"%s: cannot get Possible Channels list for radio index %d\n", __func__, radioIndex);
 		return RETURN_ERR;
 	}
-	qca_str2uintArray(possiblechannels, ", ", &(rcap->channel_list[radioIndex].num_channels),
+
+    if(radioIndex == RDK_5G_RADIO) {
+        qca_str2uintArray(possiblechannels, ", ", &(rcap->channel_list[0].num_channels),
+                rcap->channel_list[0].channels_list,
+                MAX_CHANNELS);
+    }
+
+    qca_str2uintArray(possiblechannels, ", ", &(rcap->channel_list[radioIndex].num_channels),
 			rcap->channel_list[radioIndex].channels_list,
 			MAX_CHANNELS);
 	memset(buf,0,sizeof(buf));
@@ -29509,7 +30970,7 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 	char band[128];
 	ULONG lval;
 	BOOL enabled;
-	ULONG RefreshPeriod;
+        ULONG RefreshPeriod = 0;
 	unsigned int  basicDataTransmitRates,operationalDataTransmitRates;
 	char cmd[MAX_CMD_SIZE] = {0};
 	char buf[MAX_CONF_SIZE] = {0};
@@ -29548,16 +31009,20 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 
     memset(def_variant, 0 , sizeof(def_variant));
 
-    snprintf(cmd, sizeof(cmd), "syscfg get dml-%s%d-variant", RADIO_PREFIX, radioIndex);
-    ret = _syscmd(cmd, buf, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "dml-%s%d-variant", RADIO_PREFIX, radioIndex);
+    ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 
     if ((ret != 0) && (strlen(buf) == 0))
     {
-        wifi_hal_dbg_print(WIFI_HAL_ERR,"syscfg get for operating variant failed %s:%d\n",__func__, __LINE__);
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"qcconfig get for operating variant failed %s:%d\n",__func__, __LINE__);
     }
 
     len = strlen(buf);
-    buf[len-1]= '\0';
+    if (len > 0) {
+        buf[len-1]= '\0';
+    } else {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d ERROR: %s is empty",__func__, __LINE__, cmd);
+    }
     strlcpy(def_variant, buf, sizeof(buf));
 
     if (operatingStdStrToEnum(def_variant, &tmpHalWifiStd) != RETURN_OK)
@@ -29568,12 +31033,12 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
     memset(cmd, 0, sizeof(cmd));
     memset(buf, 0, sizeof(buf));
 
-	snprintf(cmd, sizeof(cmd),"syscfg get nl80211-phyMode-%s%d-mode",AP_PREFIX,apIndex);
-	ret = _syscmd(cmd, buf, sizeof(buf));
+	snprintf(cmd, sizeof(cmd),"nl80211-phyMode-%s%d-mode",AP_PREFIX,apIndex);
+	ret = qcconfig_get_param(cmd, buf, sizeof(buf));
 
 	if ((ret != 0) && (strlen(buf) == 0))
         {
-             wifi_hal_dbg_print(WIFI_HAL_ERR,"syscfg get for radio mode  failed %s:%d\n",__func__, __LINE__);
+             wifi_hal_dbg_print(WIFI_HAL_ERR,"qcconfig get for radio mode  failed %s:%d\n",__func__, __LINE__);
              if (!strcmp(band, "2.4GHz"))
              {
                      operationParam->band = WIFI_FREQUENCY_2_4_BAND;
@@ -29627,8 +31092,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                     if (!strcmp(band, "5GHz")) {
                         operationParam->band = WIFI_FREQUENCY_5_BAND;
                         operationParam->variant = tmpHalWifiStd;
-                        snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
-                        ret = _syscmd(cmd, buf, sizeof(buf));
+                        snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
+                        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                         if (ret == 0)
                         {
                             if (!strcmp(buf, "1"))
@@ -29646,8 +31111,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                         ret = _syscmd(cmd, buf, sizeof(buf));
                         operationParam->band = WIFI_FREQUENCY_2_4_BAND;
                         operationParam->variant = tmpHalWifiStd;
-                        snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
-                        ret = _syscmd(cmd, buf, sizeof(buf));
+                        snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
+                        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                         if (ret == 0)
                         {
                             if (!strcmp(buf, "1"))
@@ -29666,8 +31131,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                     if (!strcmp(band, "5GHz")) {
                         operationParam->band = WIFI_FREQUENCY_5_BAND;
                         operationParam->variant = tmpHalWifiStd;
-                        snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-pure11ac",AP_PREFIX, apIndex);
-                        ret = _syscmd(cmd, buf, sizeof(buf));
+                        snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ac",AP_PREFIX, apIndex);
+                        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                         if (ret == 0)
                         {
                             if (!strcmp(buf, "1"))
@@ -29686,8 +31151,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                     if (!strcmp(band, "5GHz")) {
                         operationParam->band = WIFI_FREQUENCY_5_BAND;
                         operationParam->variant = tmpHalWifiStd;
-                        snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
-                        ret = _syscmd(cmd, buf, sizeof(buf));
+                        snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
+                        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                         if (ret == 0)
                         {
                             if (!strcmp(band, "1"))
@@ -29708,8 +31173,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                         ret = _syscmd(cmd, buf, sizeof(buf));
                         operationParam->band = WIFI_FREQUENCY_2_4_BAND;
                         operationParam->variant = tmpHalWifiStd;
-                        snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
-                        ret = _syscmd(cmd, buf, sizeof(buf));
+                        snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
+                        ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                         if (ret == 0)
                         {
                             if (!strcmp(band, "1"))
@@ -29778,8 +31243,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                             if (!strcmp(band, "5GHz")) {
                                      operationParam->band = WIFI_FREQUENCY_5_BAND;
                                      operationParam->variant = WIFI_80211_VARIANT_A | WIFI_80211_VARIANT_N;
-                                     snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
-                                     ret = _syscmd(cmd, buf, sizeof(buf));
+                                     snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
+                                     ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                                      if (ret == 0)
 	                 			     {
 					                      if (!strcmp(buf, "1"))
@@ -29797,8 +31262,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                               ret = _syscmd(cmd, buf, sizeof(buf));
                                      operationParam->band = WIFI_FREQUENCY_2_4_BAND;
                                      operationParam->variant = WIFI_80211_VARIANT_G | WIFI_80211_VARIANT_N;
-                                     snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
-                                     ret = _syscmd(cmd, buf, sizeof(buf));
+                                     snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-puren",AP_PREFIX, apIndex);
+                                     ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                                      if (ret == 0)
                                      {
                                           if (!strcmp(buf, "1"))
@@ -29818,8 +31283,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                              if (!strcmp(band, "5GHz")) {
                                      operationParam->band = WIFI_FREQUENCY_5_BAND;
                                      operationParam->variant = WIFI_80211_VARIANT_A | WIFI_80211_VARIANT_AC;
-                                     snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-pure11ac",AP_PREFIX, apIndex);
-                                     ret = _syscmd(cmd, buf, sizeof(buf));
+                                     snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ac",AP_PREFIX, apIndex);
+                                     ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                                      if (ret == 0)
                                      {
                                           if (!strcmp(buf, "1"))
@@ -29838,8 +31303,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                               if (!strcmp(band, "5GHz")) {
                                      operationParam->band = WIFI_FREQUENCY_5_BAND;
                                      operationParam->variant = WIFI_80211_VARIANT_A | WIFI_80211_VARIANT_AX;
-                                     snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
-                                     ret = _syscmd(cmd, buf, sizeof(buf));
+                                     snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
+                                     ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                                      if (ret == 0)
                                      {
                                           if (!strcmp(band, "1"))
@@ -29860,8 +31325,8 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                                      ret = _syscmd(cmd, buf, sizeof(buf));
                                      operationParam->band = WIFI_FREQUENCY_2_4_BAND;
                                      operationParam->variant = WIFI_80211_VARIANT_G | WIFI_80211_VARIANT_AX;
-                                     snprintf(cmd, sizeof(cmd), "syscfg get nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
-                                     ret = _syscmd(cmd, buf, sizeof(buf));
+                                     snprintf(cmd, sizeof(cmd), "nl80211-vap-%s%d-pure11ax",AP_PREFIX, apIndex);
+                                     ret = qcconfig_get_param(cmd, buf, sizeof(buf));
                                      if (ret == 0)
                                      {
                                           if (!strcmp(band, "1"))
@@ -29995,7 +31460,7 @@ int wifi_getRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 	qca_map_str2enum_fromTable(buf, &operationalDataTransmitRates, ",", wifi_bitrate_infoTable);
 	operationParam->operationalDataTransmitRates = operationalDataTransmitRates;
 	operationParam->fragmentationThreshold = 2346;
-	operationParam->rtsThreshold = 2347;
+	operationParam->rtsThreshold = 2346;
         operationParam->userControl = 1;
         operationParam->adminControl = 254;
 	wifi_getRadioTransmitPower(index,&lval);
@@ -30025,7 +31490,8 @@ int wifi_getRadioVapInfoMap(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 	char buf[256];
 	int ret;
 	unsigned int vap_index;
-	INT mode;
+    int mld_index;
+	INT mode, be_enabled = 0;
 	char security_mode[128] = {'\0'}, encryption[128] = {'\0'},mfpstr[128] = {'\0'};
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d\n",__func__, __LINE__);
 	map->num_vaps = MAX_NUM_VAP_PER_RADIO;
@@ -30040,10 +31506,12 @@ int wifi_getRadioVapInfoMap(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		{
 			vap_index = RADIO_VAPS_5G[i];
 		}
+#if (MAX_NUM_RADIOS == 3)
 		else if(index == RDK_6G_RADIO) //6GHz //16, 17, 18, 19, 20, 21, 22, 23
 		{
 			vap_index = RADIO_VAPS_6G[i];
 		}
+#endif
 		else
 		{
 			wifi_hal_dbg_print(WIFI_HAL_ERR,"%s : Wrong radio index (%d)\n",__func__, index);
@@ -30055,6 +31523,23 @@ int wifi_getRadioVapInfoMap(wifi_radio_index_t index, wifi_vap_info_map_t *map)
 		snprintf(buf, sizeof(buf), "%s%d", AP_PREFIX, vap_index);
 		strlcpy(map->vap_array[i].vap_name, buf, sizeof(map->vap_array[i].vap_name));
 		//getting SSID Name
+        be_enabled = qca_Is11beEnabled(index);
+        if(be_enabled)
+        {
+            if(!isValidAPIndex(vap_index))
+            {
+                 map->vap_array[i].u.bss_info.mld_info.common_info.mld_id = -1;
+            }
+            else {
+                qca_GetMldIndex(vap_index, &mld_index);
+                map->vap_array[i].u.bss_info.mld_info.common_info.mld_id = 
+                    (mld_index >= 0 && mld_index <= 23) ? -1 : (mld_index - MAX_SLO_VAP_IDX);
+            }
+        }
+        else
+        {
+            map->vap_array[i].u.bss_info.mld_info.common_info.mld_id = -1;
+        }
 		memset(buf, 0, sizeof(buf));
 		ret=wifi_getSSIDName(vap_index, buf);
 		if(ret != RETURN_OK)
@@ -30326,9 +31811,17 @@ INT wifi_updateApSecurity(INT apIndex, wifi_vap_security_t *security)
 		}
 		if(security->mode == wifi_security_mode_wpa3_transition)
 		{
-			if(wifi_setApWpaEncryptionMode(apIndex,"WPA3TKIPCCMP") != RETURN_OK) {
-				return RETURN_ERR;
-			}
+            if(encryption_table[i].enum_val == wifi_encryption_aes_gcmp || encryption_table[i].enum_val == wifi_encryption_aes_gcmp256) {
+                if(wifi_setApWpaEncryptionMode(apIndex,(char *)encryption_table[i].str_val) != RETURN_OK) {
+                    wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d wifi_setApWpaEncryptionMode failed\n", __func__, __LINE__);
+                    return RETURN_ERR;
+                }
+            }
+            else {
+                if(wifi_setApWpaEncryptionMode(apIndex,"WPA3TKIPCCMP") != RETURN_OK) {
+                    return RETURN_ERR;
+                }
+            }
 			if (security->u.key.type == wifi_security_key_type_psk) {
 				ret = qca_GetHostapdConfName(apIndex, conf_file);
 				if(ret == RETURN_ERR)
@@ -30395,6 +31888,7 @@ INT wifi_updateApSecurity(INT apIndex, wifi_vap_security_t *security)
 		if (security->mode == wifi_security_mode_wpa_personal
 				|| security->mode == wifi_security_mode_wpa2_personal
 				|| security->mode == wifi_security_mode_wpa3_personal
+                || security->mode == wifi_security_mode_wpa3_compatibility 
 				|| security->mode == wifi_security_mode_wpa_wpa2_personal) {
 			if(security->u.key.type == wifi_security_key_type_pass)
 			{
@@ -30420,7 +31914,7 @@ INT wifi_updateApSecurity(INT apIndex, wifi_vap_security_t *security)
 		if (security->mode == wifi_security_mode_wpa_enterprise
 				|| security->mode == wifi_security_mode_wpa2_enterprise
 				|| security->mode == wifi_security_mode_wpa_wpa2_enterprise) {
-			if(security->u.radius.ip != NULL && security->u.radius.port != NULL && security->u.radius.key != NULL) 
+			if(security->u.radius.ip != NULL && security->u.radius.port && security->u.radius.key != NULL)
 			{
 				if(wifi_setApSecurityRadiusServer(apIndex,security->u.radius.ip, security->u.radius.port, security->u.radius.key) != RETURN_OK)
 				{
@@ -30432,7 +31926,7 @@ INT wifi_updateApSecurity(INT apIndex, wifi_vap_security_t *security)
 				wifi_hal_dbg_print(WIFI_HAL_INFO,"%s:%d Null Values are not allowed for RadiusServer IP, Port and Key\n", __func__, __LINE__);
 				return RETURN_OK;
 			}
-			if(security->u.radius.s_ip != NULL && security->u.radius.s_port != NULL && security->u.radius.s_key != NULL) 
+			if(security->u.radius.s_ip != NULL && security->u.radius.s_port && security->u.radius.s_key != NULL)
 			{
 				if(wifi_setApSecuritySecondaryRadiusServer(apIndex,security->u.radius.s_ip, security->u.radius.s_port, security->u.radius.s_key) != RETURN_OK)
 				{
@@ -30658,18 +32152,11 @@ INT qca_setOperatingStandards(INT radioIndex, unsigned long operatingStandards)
         }
     }
 
-    snprintf(cmd,sizeof(cmd),"syscfg set dml-%s%d-variant %s", RADIO_PREFIX, radioIndex, operatingStandardsbuf);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    snprintf(cmd,sizeof(cmd),"dml-%s%d-variant", RADIO_PREFIX, radioIndex);
+    ret = qcconfig_set_param(cmd,operatingStandardsbuf);
+    if (ret != 0)
     {
-        wifi_hal_dbg_print(WIFI_HAL_ERR," %s:%d syscfg set operating standard failed : %s\n",__func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    memset(buf,0,sizeof(buf));
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
-    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR," %s:%d qc-config set operating standard failed : %s\n",__func__, __LINE__);
         return RETURN_ERR;
     }
 
@@ -30681,6 +32168,7 @@ INT qca_setOperatingStandards(INT radioIndex, unsigned long operatingStandards)
 
 int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operationParam_t * operationParam)
 {
+#if 0
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:%d\n",__func__, __LINE__);
 	BOOL enable;
 	int radioIndex = 0;
@@ -30709,7 +32197,6 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 	char mac_addr[MAX_BUF_SIZE] = {0};
 	char conf_file[MAX_CONF_SIZE] = {0};
 	g_reload_oneshot = 1;
-	unsigned long  RefreshPeriod;
 	//char *TransmitPowerSupported = "-1,4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80,84,87,90,94,97,100";
 	char *TransmitPowerSupported = "6,12,25,50,100";
     char tempRates[MAX_BUF_SIZE] = {0};
@@ -30717,6 +32204,7 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
     char curr_guard_interval[16] = {0};
     static int isConfigured[MAX_NUM_RADIOS] = {0};
     int link;
+	char value[MAX_BUF_SIZE] = {0};
 
 	radioIndex = qca_getRadioIndexFromRDKIndex(index);
 
@@ -30734,11 +32222,13 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 	printf("%s: radioIndex = %d, Enable=%d\n",
 			__FUNCTION__, index, enable);
 
+/*  This function is now called only after mode is properly set into driver. Handled from wifiagent
     if( qca_setOperatingStandards(index, operationParam->variant) != RETURN_OK)
     {
         wifi_hal_dbg_print(WIFI_HAL_INFO,"qca_setOperatingStandards failed for index:%d %s:%d\n",index, __func__, __LINE__);
         return RETURN_ERR;
     }
+*/
 
 	wifi_hal_dbg_print(WIFI_HAL_INFO,"Inside %s:wifi%d operationParam->channelWidth: %d\n",__func__, (int)index, operationParam->channelWidth);
 	if (operationParam->channelWidth == WIFI_CHANNELBANDWIDTH_20MHZ)
@@ -30824,6 +32314,7 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
             wifi_setApRtsThreshold(RADIO_VAPS_5G[apIndex], operationParam->rtsThreshold);
         }
     }
+#if (MAX_NUM_RADIOS == 3)
     if (radioIndex == wifi_radios.index_6g)
     {
         for (apIndex = 0; apIndex < MAX_NUM_VAP_PER_RADIO; apIndex++)
@@ -30836,6 +32327,7 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 
         }
     }
+#endif
 
 	for (int seqCounter = 0; wifi_bitrate_infoTable[seqCounter].str_val != NULL; seqCounter++)
 	{
@@ -30898,40 +32390,6 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 	strCount = 0;
 	rc = 0;
 
-	for (int seqCount = 0; seqCount < ARRAY_SZ(wifiCountryMap); seqCount++)
-	{
-		if (operationParam->countryCode == wifiCountryMap[seqCount].countryCode)
-		{
-			strlcpy(CountryCode, wifiCountryMap[seqCount].countryStr, strlen(wifiCountryMap[seqCount].countryStr)+1);
-			break;
-		}
-	}
-
-    memset(cmd, '\0', sizeof(cmd));
-    memset(buf, '\0', sizeof(buf));
-    apIndex = qca_getDefaultApIndex(radioIndex);
-
-    snprintf(cmd, sizeof(cmd), "%s%d", RADIO_PREFIX, radioIndex);
-    link = qca_GetMldLink(apIndex);
-
-    if((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, link, 0, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDORSUBCMD_COUNTRY_CONFIG, buf, sizeof(buf)) < 0)) {
-        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Unable to get Country Code for Radio :%s in Link:%d  %s:%d\n", cmd, link, __func__, __LINE__);
-        return RETURN_ERR;
-    }
-
-    strlcpy(Country_Code, buf, sizeof(buf));
-
-    if(strncmp(Country_Code, CountryCode,strlen(CountryCode)) != 0 )
-    {
-	    wifi_hal_dbg_print(WIFI_HAL_INFO,"\n%s:%d Country Code: %s\n",__FUNCTION__, __LINE__, CountryCode);
-        if( wifi_setRadioCountryCode(index, CountryCode) != RETURN_OK)
-	    {
-            wifi_hal_dbg_print(WIFI_HAL_ERR,"wifi_setRadioCountryCode failed %s:%d\n",__func__, __LINE__);
-            g_reload_oneshot = 0;
-            return RETURN_ERR;
-	    }
-    }
-
     if (qca_sync_zerowait_dfs(index) != RETURN_OK ) {
         wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Error configuring Zero Wait DFS for radio %d",
             __func__, __LINE__, radioIndex);
@@ -30943,36 +32401,38 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 
     memset(cmd, '\0', sizeof(cmd));
     memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s wifi-device", radio_name);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    snprintf(cmd, sizeof(cmd), "wireless.%s", radio_name);
+    ret = qcconfig_set_param(cmd, "wifi-device");
+    if (ret != 0) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             //return RETURN_ERR;
     }
 
     memset(cmd, '\0', sizeof(cmd));
     memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.TYPE wifi-device", radio_name);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    snprintf(cmd, sizeof(cmd), "wireless.%s.TYPE", radio_name);
+    ret = qcconfig_set_param(cmd, "wifi-device");
+    if (ret != 0) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             //return RETURN_ERR;
     }
 
     memset(cmd, '\0', sizeof(cmd));
     memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.type qcawificfg80211", radio_name);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    snprintf(cmd, sizeof(cmd), "wireless.%s.type", radio_name);
+    ret = qcconfig_set_param(cmd, "qcawificfg80211");
+    if (ret != 0) {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             //return RETURN_ERR;
     }
 
     memset(cmd, '\0', sizeof(cmd));
     memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.disabled %d", radio_name, !enable);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
+    snprintf(cmd, sizeof(cmd), "wireless.%s.disabled", radio_name);
+    snprintf(value, sizeof(value), "%d", !enable);
+    ret = qcconfig_set_param(cmd, value);
+    if (ret != 0)
+    {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             //return RETURN_ERR;
     }
@@ -31005,9 +32465,8 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
     //TransmitPowerSupported
     memset(cmd, '\0', sizeof(cmd));
     memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set TransmitPowerSupported %s", TransmitPowerSupported);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0))
+    ret = qcconfig_set_param("TransmitPowerSupported", TransmitPowerSupported);
+    if (ret != 0)
     {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             //return RETURN_ERR;
@@ -31020,7 +32479,11 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
     snprintf(cmd, sizeof(cmd), "iw dev %s info | grep addr | cut -d ' ' -f 2", radio_name);
     ret = _syscmd(cmd, mac_addr, sizeof(mac_addr));
     len = strlen(mac_addr);
-    mac_addr[len-1] = '\0';
+    if (len > 0) {
+        mac_addr[len-1] = '\0';
+    } else {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Interface MAC not found %s",__func__, __LINE__, cmd);
+    }
     if ((ret != 0) && (strlen(mac_addr) == 0))
     {
             wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
@@ -31029,10 +32492,10 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 
     memset(cmd, '\0', sizeof(cmd));
     memset(buf, '\0', sizeof(buf));
-    snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.macaddr %s", radio_name, mac_addr);
-    ret = _syscmd(cmd, buf, sizeof(buf));
-    if ((ret != 0) && (strlen(buf) == 0)) {
-            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
+    snprintf(cmd, sizeof(cmd), "wireless.%s.macaddr", radio_name);
+    ret = qcconfig_set_param(cmd, mac_addr);
+    if (ret != 0) {
+	    wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
             //return RETURN_ERR;
     }
 
@@ -31047,9 +32510,11 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
 
             memset(cmd, '\0', sizeof(cmd));
             memset(buf, '\0', sizeof(buf));
-            snprintf(cmd, sizeof(cmd), "syscfg set wireless.%s.channel %d", radio_name, operationParam->channel);
-            ret = _syscmd(cmd, buf, sizeof(buf));
-            if ((ret != 0) && (strlen(buf) == 0)) {
+	    memset(value, '\0', sizeof(value));
+	    snprintf(cmd, sizeof(cmd), "wireless.%s.channel", radio_name);
+	    snprintf(value, sizeof(value),"%d",operationParam->channel);
+	    ret = qcconfig_set_param(cmd, value);
+	    if (ret != 0) {
                     wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
                     //return RETURN_ERR;
             }
@@ -31063,6 +32528,7 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
         return RETURN_ERR;
     }
 
+    apIndex = qca_getDefaultApIndex(radioIndex);
     if(!isValidAPIndex(apIndex)) {
 
         wifi_hal_dbg_print(WIFI_HAL_ERR,"Default Interface %s%d is not Enabled\n", AP_PREFIX, apIndex);
@@ -31101,85 +32567,60 @@ int wifi_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_operat
                 }
 	}
     g_reload_oneshot = 0;
+    //Auto Channel Enable
+    g_reload_oneshot = 1;
+    enable = operationParam->autoChannelEnabled;
+    if (!global_init) {
+         wifi_setRadioAutoChannelEnable(index,enable);
+    }
 
-        memset(cmd, '\0', sizeof(cmd));
-        snprintf(cmd, sizeof(cmd), "syscfg commit");
-        ret = _syscmd(cmd, buf, sizeof(buf));
-        if ((ret != 0) && (strlen(buf) == 0)) {
-                wifi_hal_dbg_print(WIFI_HAL_ERR,"Error in executing cmd %s and output buff is %s", cmd, buf);
-                return RETURN_ERR;
-        }
+    if (enable) {
+        wifi_setRadioAutoChannelRefreshPeriod(index, operationParam->autoChanRefreshPeriod);
+    } else {
+        wifi_setRadioAutoChannelRefreshPeriod(index, 0);
+    }
+    g_reload_oneshot = 0;
 
-	 //Auto Channel Enable
-     g_reload_oneshot = 1;
-	 enable = operationParam->autoChannelEnabled;
-	 if(enable && !global_init)
-	 {
-		 wifi_setRadioAutoChannelEnable(index,enable);
-		 if(index == RDK_6G_RADIO)
-		 {
-			 memset(cmd,0,sizeof(cmd));
-			 memset(buf,0,sizeof(buf));
-			 /*snprintf(cmd,sizeof(cmd),"iwconfig ath16 | grep \"Access Point:\" | cut -b 59-");
-			 ret = _syscmd(cmd, buf, sizeof(buf));
-			 if (ret != 0)
-			 {
-                 g_reload_oneshot = 0;
-				 return RETURN_ERR;
-			 }
-			 if(strncmp(buf, "Not", 3) == 0)
-			 {
-				 for (apIndex = 0; apIndex < MAX_NUM_VAP_PER_RADIO; apIndex++)
-				 {
-					 memset(cmd,0,sizeof(cmd));
-					 memset(buf,0,sizeof(buf));
-					 snprintf(conf_file, sizeof(conf_file), "%s%d.conf", HOSTAPD_AP_CONF, RADIO_VAPS_6G[apIndex]);
-					 if( access(conf_file, F_OK) != -1 )
-					 {
-						 snprintf(cmd,sizeof(cmd),"ifconfig up %s%d",AP_PREFIX, RADIO_VAPS_6G[apIndex]);
-						 ret = _syscmd(cmd, buf, sizeof(buf));
-					 }
-				 }
-			 }*/
-		 }
-		 RefreshPeriod = operationParam->autoChanRefreshPeriod;
-		 //Airties DV fix - Not setting RefreshPeriod again
-		 snprintf(cmd,sizeof(cmd),"syscfg get ezmesh.config.Enable");
-		 _syscmd(cmd, buf, sizeof(buf));
-		 if (atoi(buf) != 1)
-		 {
-		     wifi_setRadioAutoChannelRefreshPeriod(index,RefreshPeriod);
-		 }
-	 }
-	else if((enable == 0)&&(!global_init))
+	for (int seqCount = 0; seqCount < ARRAY_SZ(wifiCountryMap); seqCount++)
 	{
-		wifi_setRadioAutoChannelEnable(index,enable);
-		RefreshPeriod = 0;
-		//Airties DV fix - Not setting RefreshPeriod again
-		snprintf(cmd,sizeof(cmd),"syscfg get ezmesh.config.Enable");
-		_syscmd(cmd, buf, sizeof(buf));
-		if (atoi(buf) != 1)
+		if (operationParam->countryCode == wifiCountryMap[seqCount].countryCode)
 		{
-		    wifi_setRadioAutoChannelRefreshPeriod(index,RefreshPeriod);
+			strlcpy(CountryCode, wifiCountryMap[seqCount].countryStr, strlen(wifiCountryMap[seqCount].countryStr)+1);
+			break;
 		}
 	}
-    g_reload_oneshot = 0;
-#ifndef _PLATFORM_IPQ807x
-	if(index == RDK_6G_RADIO)
-	{
-		global_init = 0;
-	}
-#else
-	if (index == RDK_5G_RADIO)
-	{
-		global_init = 0;
-	}
-#endif
+
+    memset(cmd, '\0', sizeof(cmd));
+    memset(buf, '\0', sizeof(buf));
+
+    snprintf(cmd, sizeof(cmd), "%s%d", RADIO_PREFIX, radioIndex);
+    link = qca_GetMldLink(apIndex);
+
+    if((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, link, 0, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDORSUBCMD_COUNTRY_CONFIG, buf, sizeof(buf)) < 0)) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Unable to get Country Code for Radio :%s in Link:%d  %s:%d\n", cmd, link, __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    strlcpy(Country_Code, buf, sizeof(buf));
+
+    if(strncmp(Country_Code, CountryCode,strlen(CountryCode)) != 0 )
+    {
+	    wifi_hal_dbg_print(WIFI_HAL_INFO,"\n%s:%d Country Code: %s\n",__FUNCTION__, __LINE__, CountryCode);
+        if( wifi_setRadioCountryCode(index, CountryCode) != RETURN_OK)
+	    {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"wifi_setRadioCountryCode failed %s:%d\n",__func__, __LINE__);
+            g_reload_oneshot = 0;
+            return RETURN_ERR;
+	    }
+    }
+
 	global_init = 0;
+#if (MAX_NUM_RADIOS == 3)
         if (index == RDK_6G_RADIO)
             qca_wifiAFCInit();
+#endif
         //wifi_applySSIDSettings(apIndex);
-
+#endif
         wifi_hal_dbg_print(WIFI_HAL_INFO,"Exiting %s:%d\n",__func__, __LINE__);
         return RETURN_OK;
 }
@@ -31326,7 +32767,7 @@ INT qca_wifi_setWDSExt(BOOL enable)
 
     snprintf(cmd, sizeof(cmd), "sed -i '/wds_ext/d' %s", conf_file);
     system(cmd);
-    snprintf(cmd, sizeof(cmd), "sed -i '/wds_sta/d' /nvram/hostapd\*");
+    snprintf(cmd, sizeof(cmd), "sed -i '/wds_sta/d' /nvram/hostapd*");
     system(cmd);
     snprintf(cmd, sizeof(cmd), "sed -i '/wds_bridge/d' /nvram/hostapd*");
     system(cmd);
@@ -31380,19 +32821,19 @@ INT qca_wifi_setMCUCEnable(BOOL enable,char *port)
 {
        char cmd[MAX_CMD_SIZE] = {0};
        char buf[MAX_BUF_SIZE] = {0};
+       char value[MAX_BUF_SIZE] = {0};
 
        if((enable == 0) || (enable == 1))
        {
-               snprintf(cmd, sizeof(cmd), "syscfg set mcsd_MCUCEnable %d", enable);
-               _syscmd(cmd, buf, sizeof(buf));
+               snprintf(cmd, sizeof(cmd), "mcsd_MCUCEnable");
+               snprintf(value, sizeof(value), "%d", enable);
+               qcconfig_set_param(cmd, value);
        }else{
                return RETURN_ERR;
        }
 
-        snprintf(cmd, sizeof(cmd), "syscfg set mcsd_NonConvertPorts %s", port);
-        _syscmd(cmd, buf, sizeof(buf));
-
-       snprintf(cmd, sizeof(cmd), "syscfg commit");_syscmd(cmd, buf, sizeof(buf));
+        snprintf(cmd, sizeof(cmd), "mcsd_NonConvertPorts");
+        qcconfig_set_param(cmd, port);
 
         snprintf(cmd, sizeof(cmd), "systemctl restart mcsd");_syscmd(cmd, buf, sizeof(buf));
 
@@ -31611,6 +33052,7 @@ int wifi_updateLibHostApdConfig(int apIndex)
 int wifi_vapstatus_callback_register(wifi_vapstatus_callback callback)
 {
 	qca_nl_drv_ctx.qca_driver_events.vapstatus_cb = callback;
+        return RETURN_OK;
 }
 // Newly Added missed APIs
 INT wifi_dppRemoveSTAPassphrase(unsigned int apIndex,
@@ -31637,6 +33079,7 @@ INT wifi_anqpSendResponse(unsigned int apIndex, mac_address_t sta, unsigned char
 INT wifi_chan_eventRegister(wifi_chan_eventCB_t event_cb)
 {
        qca_nl_drv_ctx.qca_driver_events.chan_ev = event_cb;
+       return RETURN_OK;
 }
 
 INT wifi_dppSetSTAPassphrase(unsigned int apIndex,
@@ -31700,9 +33143,9 @@ INT wifi_getSTAStatus(INT apIndex, BOOL *output_isAssociated, CHAR *output_bssid
 { return RETURN_ERR;}
 INT wifi_delSTANetworks(INT apIndex)
 { return RETURN_ERR;}
-INT wifi_getSTANetworks(INT apIndex, char *out_staNetworks_array, INT out_array_size, BOOL *out_scan_cur_freq)
+INT wifi_getSTANetworks(INT apIndex, wifi_sta_network_t **out_staNetworks_array, INT out_array_size, BOOL *out_scan_cur_freq)
 { return RETURN_ERR;}
-INT wifi_setSTANetworks(INT apIndex, char *staNetworks_array, INT array_size, BOOL scan_cur_freq)
+INT wifi_setSTANetworks(INT apIndex,  wifi_sta_network_t **staNetworks_array, INT array_size, BOOL scan_cur_freq)
 { return RETURN_ERR;}
 INT wifi_setRadioDfsRefreshPeriod(INT radioIndex, ULONG seconds) //Tr181
 { return RETURN_ERR;}
@@ -31770,6 +33213,7 @@ INT wifi_restartHostApd()
 
 BOOL wifi_api_is_device_associated(int apIndex, char *mac)
 {
+#if 0
     char ntoa[MAC_STRING_LENGTH + 1] = {0};
     char ifname[IFNAMSIZ];
     int ret = 0, num, radioIndex = 0, num_devices = 0;
@@ -31812,6 +33256,7 @@ BOOL wifi_api_is_device_associated(int apIndex, char *mac)
 
     wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d station is not associated \n", __func__, __LINE__);
     return FALSE;
+#endif
 }
 
 INT wifi_getRadioChannels(INT radioIndex, wifi_channelMap_t *output_map, INT output_map_size)
@@ -31941,7 +33386,7 @@ typedef struct qca_AFC_Server_Configuration {
 
 static QCA_AFC_SERVER_CONFIGURATION qca_AFC_Server_Configuration_Params_t [] = {
         {QCA_AFC_TIMEOUT, "afc_timeout", "5.0"},
-        {QCA_AFC_SERVER_URL, "afc_server_url", "https://afc_server_url/"},
+        {QCA_AFC_SERVER_URL, "afc_server_url", "https://afcapi.qcs.qualcomm.com/afc_client_api/afc_api/"},
         {QCA_SERIAL_NUMBER, "serial_number", "0xABCD1234"},
         {QCA_CERTIFICATE_NRA, "certificate_nra" , "FCC"},
         {QCA_CERTIFICATE_ID, "certificate_id" , "FCC_CERT_ID"},
@@ -31975,9 +33420,9 @@ typedef struct qca_AFC_Provision_Configuration {
 } QCA_AFC_PROVISION_CONFIGURATION;
 
 static QCA_AFC_PROVISION_CONFIGURATION qca_AFC_Provision_Configuration_Params_t  [] = {
-    {QCA_URL, "url", "https://afc_server_url/"},
+    {QCA_URL, "url", "https://api.qcs.qualcomm.com/factory/e70839e0-f63d-404b-8f03-556a1d8829b4/"},
     {QCA_RETRY_CNT, "retry_cnt" , "1"},
-    {QCA_TOKEN, "token" , "afc_token"}, //test value
+    {QCA_TOKEN, "token" , "k3A5wLQ4tvEfstBQOFE6sfthYdh9Cxvo4RQq2OEcxPeDQoAXcpAV4ttMNaH4KsWs5QfqKAXy2RkmKH3ljucwwIuuYore2pF6DkklU0s5rUoGNpPaGsH5qDSRjgJKIvtlPwt"},
     {QCA_TOKEN_POS, "token_pos", "body"},
 };
 
@@ -31988,7 +33433,7 @@ typedef struct qca_AFC_Pairing_Configuration {
 } QCA_AFC_PAIRING_CONFIGURATION;
 
 static QCA_AFC_PAIRING_CONFIGURATION qca_AFC_Pairing_Configuration_Params_t  [] = {
-    {QCA_URL, "url", "https://afc_server_url/"},
+    {QCA_URL, "url", "https://api.qcs.qualcomm.com/device/aba1e9de-a6d3-4d8a-86c3-b51c1492ddad/"},
     {QCA_TYPE, "type" , "ALL"},
     {QCA_RETRY_CNT, "retry_cnt" , "3"},
     {QCA_PATH, "path", "/etc/pairing/"},
@@ -32064,17 +33509,10 @@ qca_wifisetAFCLocationConfiguration(char *params)
 
 			    //syscfg write
 			    memset(cmd, 0, sizeof(cmd));
-			    snprintf(cmd, sizeof(cmd), "syscfg set afc-location-%s %s", key, value);
+			    snprintf(cmd, sizeof(cmd), "afc-location-%s", key);
 			    wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-			    ret = _syscmd(cmd, buf, sizeof(buf));
-
-			    if ((ret != 0) && (strlen(buf) == 0))
-			    {
-				    return RETURN_ERR;
-			    }
-			    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-
-			    if ((ret != 0) && (strlen(buf) == 0))
+			    ret = qcconfig_set_param(cmd, value);
+			    if (ret != 0)
 			    {
 				    return RETURN_ERR;
 			    }
@@ -32087,6 +33525,7 @@ qca_wifisetAFCLocationConfiguration(char *params)
     snprintf(cmd,sizeof(cmd),"/usr/sbin/encrypt_client_app encrypt location");
     system(cmd);
 }
+
 
 void qca_wifisetAFCModuledown()
 {
@@ -32145,25 +33584,27 @@ void qca_wifiStartAFC()
     qca_getRadiosIndex();
     //dcs afc sel config
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg get afc-dcs_afc_chan_sel_config");
+    snprintf(cmd, sizeof(cmd), "afc-dcs_afc_chan_sel_config");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-    _syscmd(cmd, buf, sizeof(buf));
     snprintf(cmd, sizeof(cmd), "cfg80211tool wifi1 dcs_afc_chan_sel_config %s", buf);
     wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
     system(cmd);
 
     //dcs afc random en
     memset(cmd, 0, sizeof(cmd));
-    snprintf(cmd, sizeof(cmd), "syscfg get afc-dcs_afc_random_chan_en");
+    snprintf(cmd, sizeof(cmd), "afc-dcs_afc_random_chan_en");
+    qcconfig_get_param(cmd, buf, sizeof(buf));
     wifi_hal_dbg_print(WIFI_HAL_INFO,"## %s cmd %s \n", __func__, cmd);
-    _syscmd(cmd, buf, sizeof(buf));
     snprintf(cmd, sizeof(cmd), "cfg80211tool wifi1 dcs_afc_random_chan_en %s", buf);
     wifi_hal_dbg_print(WIFI_HAL_INFO,"## %s cmd %s \n", __func__, cmd);
     system(cmd);
 
     sleep(2);
+#if (MAX_NUM_RADIOS == 3)
     snprintf(cmd,sizeof(cmd),"cfg80211tool %s%d setRegdomain 0x90000", RADIO_PREFIX, wifi_radios.index_6g);
     system(cmd);
+#endif
 
     for(radioIndex = 0; radioIndex < MAX_NUM_RADIOS; radioIndex++)
     {
@@ -32201,6 +33642,7 @@ void qca_wifiStartAFC()
     return;
 }
 
+#if (MAX_NUM_RADIOS == 3)
 void qca_wifiAFCInit()
 {
     int afc_module_loaded = 0;
@@ -32233,9 +33675,9 @@ void qca_wifiAFCInit()
         {
             memset(cmd, 0, sizeof(cmd));
             strlcpy(key, qca_AFC_Server_Configuration_Params_t[i].afc_server_param, sizeof(key));
-            snprintf(cmd, sizeof(cmd), "syscfg get afc-server-%s", key);
+            snprintf(cmd, sizeof(cmd), "afc-server-%s", key);
             wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-            ret = _syscmd(cmd, value, sizeof(value));
+            ret = qcconfig_get_param(cmd, value, sizeof(value));
             if ((ret == 0) && (strlen(value) > 1) && value[0] != '\n')
             {
 		snprintf(cmd, sizeof(cmd), "sed -i -e 's,^%s.*=.*,%s = %s,' -e t -e '$a\\\n%s = %s' %s", key, key, value, key, value, conf_file);
@@ -32252,9 +33694,9 @@ void qca_wifiAFCInit()
         {
             memset(cmd, 0, sizeof(cmd));
             strlcpy(key, qca_AFC_Location_Configuration_Params_t[i].afc_location_param, sizeof(key));
-            snprintf(cmd, sizeof(cmd), "syscfg get afc-location-%s", key);
+            snprintf(cmd, sizeof(cmd), "afc-location-%s", key);
             wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-            ret = _syscmd(cmd, value, sizeof(value));
+            ret = qcconfig_get_param(cmd, value, sizeof(value));
             if ((ret == 0) && (strlen(value) == 1) && value[0] != '\n')
             {
 		snprintf(cmd, sizeof(cmd), "sed -i '/%s = /d' %s", key, conf_file);
@@ -32274,9 +33716,9 @@ void qca_wifiAFCInit()
 	{
 	    memset(cmd, 0, sizeof(cmd));
 	    strlcpy(key, qca_AFC_DAEMON_Server_Configuration_Params_t[i].afc_daemon_server_param, sizeof(key));
-	    snprintf(cmd, sizeof(cmd), "syscfg get afc-daemon-server-%s", key);
+	    snprintf(cmd, sizeof(cmd), "afc-daemon-server-%s", key);
 	    wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-	    ret = _syscmd(cmd, value, sizeof(value));
+	    ret = qcconfig_get_param(cmd, value, sizeof(value));
 	    if ((ret == 0) && (strlen(value) == 1) && value[0] != '\n')
 	    {
 		snprintf(cmd, sizeof(cmd), "sed -i -e 's,^%s.*=.*,%s = %s,' -e t -e '$a\\\n%s = %s' %s", key, key, value, key, value, conf_file);
@@ -32292,9 +33734,9 @@ void qca_wifiAFCInit()
 	{
 	    memset(cmd, 0, sizeof(cmd));
 	    strlcpy(key, qca_AFC_Provision_Configuration_Params_t[i].afc_provision_param, sizeof(key));
-	    snprintf(cmd, sizeof(cmd), "syscfg get afc-provision-%s", key);
+	    snprintf(cmd, sizeof(cmd), "afc-provision-%s", key);
 	    wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-	    ret = _syscmd(cmd, value, sizeof(value));
+	    ret = qcconfig_get_param(cmd, value, sizeof(value));
 	    if ((ret == 0) && (strlen(value) == 0)) 
 	    {
 		return RETURN_ERR;
@@ -32324,9 +33766,9 @@ void qca_wifiAFCInit()
 	{
 	    memset(cmd, 0, sizeof(cmd));
 	    strlcpy(key, qca_AFC_Pairing_Configuration_Params_t[i].afc_pairing_param, sizeof(key));
-	    snprintf(cmd, sizeof(cmd), "syscfg get afc-pairing-%s", key);
+	    snprintf(cmd, sizeof(cmd), "afc-pairing-%s", key);
 	    wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-	    ret = _syscmd(cmd, value, sizeof(value));
+	    ret = qcconfig_get_param(cmd, value, sizeof(value));
 	    if ((ret == 0) && (strlen(value) == 0))
 	    {
 		return RETURN_ERR;
@@ -32356,6 +33798,7 @@ void qca_wifiAFCInit()
     }
     return;
 }
+#endif
 
 int qca_wifisetAFCEnable(int enable)
 {
@@ -32407,9 +33850,14 @@ int qca_wifisetAFCEnable(int enable)
 		    return 1;
 	    }
         }
+        else {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "ERROR: Invalid AFC value: %d", enable);
+            return RETURN_ERR;
+        }
+	return RETURN_OK;
 }
 
-void qca_wifisetAFCServerConfiguration(char *params)
+int qca_wifisetAFCServerConfiguration(char *params)
 {
     wifi_hal_dbg_print(WIFI_HAL_INFO,"inside QCA_AFC_SERVER_CONFIG: params %s\n\t", params);
     char *context = NULL, *key_value = NULL, cmd[256] = {0};
@@ -32421,6 +33869,11 @@ void qca_wifisetAFCServerConfiguration(char *params)
     while (strlen(params)!= 0) {
         key_value=strtok_r(params,",",&context);
         key=strtok_r(key_value,"=",&value);
+        if(key == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d",__func__, __LINE__);
+            continue;
+        }
         wifi_hal_dbg_print(WIFI_HAL_DBG,"key : %s value:%s\n\t", key, value);
         for ( i = 0; i < sizeof(qca_AFC_Server_Configuration_Params_t)/sizeof(qca_AFC_Server_Configuration_Params_t[0]); i++)
         {
@@ -32430,15 +33883,10 @@ void qca_wifisetAFCServerConfiguration(char *params)
 
                 //syscfg write
                 memset(cmd, 0, sizeof(cmd));
-                snprintf(cmd, sizeof(cmd), "syscfg set afc-server-%s %s", key, value);
+                snprintf(cmd, sizeof(cmd), "afc-server-%s", key);
+		ret = qcconfig_set_param(cmd, value);
                 wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
-                {
-                    return RETURN_ERR;
-                }
-                ret = _syscmd("syscfg commit", buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+                if (ret != 0)
                 {
                     return RETURN_ERR;
                 }
@@ -32472,15 +33920,10 @@ INT qca_wifisetAFCDAEMONServerConfiguration(char *params)
 
 		//syscfg write
                 memset(cmd, 0, sizeof(cmd));
-                snprintf(cmd, sizeof(cmd), "syscfg set afc-daemon-server-%s %s", key, value);
+                snprintf(cmd, sizeof(cmd), "afc-daemon-server-%s", key);
                 wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-                ret = _syscmd(cmd, buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
-                {
-                    return RETURN_ERR;
-                }
-                ret = _syscmd("syscfg commit", buf, sizeof(buf));
-                if ((ret != 0) && (strlen(buf) == 0))
+		ret = qcconfig_set_param(cmd, value);
+                if (ret != 0)
                 {
                     return RETURN_ERR;
                 }
@@ -32524,15 +33967,10 @@ INT qca_wifisetAFCProvisionConfiguration(char *params)
 
 		//syscfg write
 		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd, sizeof(cmd), "syscfg set afc-provision-%s %s", key, value);
+		snprintf(cmd, sizeof(cmd), "afc-provision-%s", key);
+		ret = qcconfig_set_param(cmd, value);
 		wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
-		{
-		    return RETURN_ERR;
-		}
-		ret = _syscmd("syscfg commit", buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
+		if (ret != 0)
 		{
 		    return RETURN_ERR;
 		}
@@ -32586,16 +34024,10 @@ INT qca_wifisetAFCPairingConfiguration(char *params)
 
 		//syscfg write
 		memset(cmd, 0, sizeof(cmd));
-		snprintf(cmd, sizeof(cmd), "syscfg set afc-pairing-%s %s", key, value);
+		snprintf(cmd, sizeof(cmd), "afc-pairing-%s", key);
+		ret = qcconfig_set_param(cmd, value);
 		wifi_hal_dbg_print(WIFI_HAL_DBG,"## %s cmd %s \n", __func__, cmd);
-		ret = _syscmd(cmd, buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
-		{
-		    return RETURN_ERR;
-		}
-
-		ret = _syscmd("syscfg commit", buf, sizeof(buf));
-		if ((ret != 0) && (strlen(buf) == 0))
+		if (ret != 0)
 		{
 		    return RETURN_ERR;
 		}
@@ -32634,6 +34066,7 @@ int qca_wifiSetAFCConfig(char *buff)
     char buf[MAX_CMD_SIZE] = {0};
     char cmd[MAX_BUF_SIZE] = {0};
     int value = 0;
+    char setvalue[MAX_BUF_SIZE] = {0};
 
     QCA_AFC_CONFIG afc_config = {0};
     while (out_token != NULL) {
@@ -32641,7 +34074,11 @@ int qca_wifiSetAFCConfig(char *buff)
         int_token=strtok_r(out_token,":",&int_context);
         out_token=strtok_r(NULL," ",&out_context);
         //		printf("after \n#int_context %s int_toekn %s \n #out_context %s out_token %s\n\t", int_context, int_token, out_context, out_token);
-
+        if(int_token == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_DBG,"NULL pointer encountered, Inside %s:%d",__func__, __LINE__);
+            break;
+        }
         for (int i = 0; i < QCA_AFC_INVALID; i++) {
             if (strncmp(qca_AFC_PARAMS[i], int_token,
                         strlen(int_token) + 1) == 0) {
@@ -32677,6 +34114,11 @@ int qca_wifiSetAFCConfig(char *buff)
                     case QCA_AFC_ENABLE:
                         wifi_hal_dbg_print(WIFI_HAL_DBG,"inside QCA_AFC_ENABLE: \n\t");
                         int_token=strtok_r(NULL,":",&int_context);
+                        if(int_token == NULL)
+                        {
+                            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d\n",__func__, __LINE__);
+                            break;
+                        }
                         sscanf(int_token,"%d",&afc_config.afc_enable);
                         wifi_hal_dbg_print(WIFI_HAL_DBG,"\tafc_enable=%d\n",afc_config.afc_enable);
                         configure_afc_enable=1;
@@ -32684,12 +34126,16 @@ int qca_wifiSetAFCConfig(char *buff)
                     case QCA_AFC_DCS_RANDOM_CHANNEL_SEL_CONFIG:
                         wifi_hal_dbg_print(WIFI_HAL_DBG,"inside QCA_AFC_DCS_RANDOM_CHANNEL_SEL_CONFIG: \n\t");
                         int_token=strtok_r(NULL,":",&int_context);
+                        if(int_token == NULL)
+                        {
+                            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d\n",__func__, __LINE__);
+                            break;
+                        }
                         sscanf(int_token,"%d",&value);
-                        memset(cmd, 0, sizeof(cmd));
-                        snprintf(cmd, sizeof(cmd), "syscfg set afc-dcs_afc_chan_sel_config %d", value);
+			snprintf(cmd, sizeof(cmd), "afc-dcs_afc_chan_sel_config");
                         wifi_hal_dbg_print(WIFI_HAL_INFO,"## %s cmd %s \n", __func__, cmd);
-                        _syscmd(cmd, buf, sizeof(buf));
-                        _syscmd("syscfg commit", buf, sizeof(buf));
+                        snprintf(setvalue,sizeof(setvalue),"%d",value);
+                        qcconfig_set_param(cmd, setvalue);
 
                         wifi_hal_dbg_print(WIFI_HAL_INFO,"\tafc_dcs_config=%d\n",value);
                         configure_afc_enable=1;
@@ -32697,12 +34143,17 @@ int qca_wifiSetAFCConfig(char *buff)
                     case QCA_AFC_DCS_RANDOM_CHANNEL_SEL_ENABLE:
                         wifi_hal_dbg_print(WIFI_HAL_DBG,"inside QCA_AFC_DCS_RANDOM_CHANNEL_SEL_ENABLE: \n\t");
                         int_token=strtok_r(NULL,":",&int_context);
+                        if(int_token == NULL)
+                        {
+                            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d\n",__func__, __LINE__);
+                            break;
+                        }
                         sscanf(int_token,"%d",&value);
                         memset(cmd, 0, sizeof(cmd));
-                        snprintf(cmd, sizeof(cmd), "syscfg set afc-dcs_afc_random_chan_en %d", value);
+			snprintf(cmd, sizeof(cmd), "afc-dcs_afc_random_chan_en");
                         wifi_hal_dbg_print(WIFI_HAL_INFO,"## %s cmd %s \n", __func__, cmd);
-                        _syscmd(cmd, buf, sizeof(buf));
-                        _syscmd("syscfg commit", buf, sizeof(buf));
+                        snprintf(setvalue,sizeof(setvalue),"%d",value);
+                        qcconfig_set_param(cmd, setvalue);
 
                         wifi_hal_dbg_print(WIFI_HAL_INFO,"\tafc_dcs_random_chan_en=%d\n",value);
                         configure_afc_enable=1;
@@ -32728,147 +34179,9 @@ int qca_wifiSetAFCConfig(char *buff)
     return 1;
 }
 
-#ifndef _PLATFORM_IPQ807x
-INT qca_wifi_setAdvanceMLOConfiguration(char* option, char *vap_index, char *ssid) 
-{
-	char cmd[MAX_CMD_SIZE]={'\0'};
-    char buf[MAX_BUF_SIZE]={'\0'};
-	char mlostr[256] = {'\0'};
-	char mld_link_macs [256] = {'\0'}; char mld_link_ids [10] = {'\0'};
-	unsigned int param_count = 0;
-    unsigned int id = 0;
-	char mlogrp_name[256] = {0};
-	char mlo_macaddr[256] = {0};
-	int vap_id[3] = {0};
-	char mlo_ssid[256] = {0};
-	char authMode[32];
-	char conf_file[MAX_CONF_SIZE] = {0};
-	char sae_pwe[MAX_BUF_SIZE] = {0};
-	unsigned int mlo_disable = 0;
-	unsigned int mlo_enable = 0;
-	char *out_context = NULL;
-	char *int_context = NULL;
-    char *out_token = strtok_r(option," ",&out_context);
-	char *int_token = NULL;
-	char *token = NULL;
-	char *saveptr1 = NULL;
-	int radioIndex;
-	int count = 0, ret = 0;
-	int MLO_PARAM = -1;
-	int mld_idx = -1;
-	struct hostapd_params list[2] = {0};
-    int i = 0;
-	while (out_token != NULL) {
-		int_token=strtok_r(out_token,":",&int_context);
-		out_token=strtok_r(NULL," ",&out_context);
-
-        for (int i = 0; i < QCA_MLO_INVALID; i++) {
-              if (strncmp(MLO_map[i], int_token, strlen(int_token) + 1) == 0) {
-                        MLO_PARAM = i;
-			      switch (MLO_PARAM) {
-			
-				  case QCA_MLOGRP_NAME:
-					  int_token=strtok_r(NULL,":",&int_context);
-					  strlcpy(mlogrp_name,int_token,sizeof(mlogrp_name));
-					  break;
-				  case QCA_MLOVAP_ID:
-					  int_token=strtok_r(NULL,":",&int_context);
-					  strlcpy(mlostr,int_token,sizeof(mlostr));
-					  break;
-				  case QCA_MLO_SSID:
-                      			  int_token=strtok_r(NULL,":",&int_context);
-					  strlcpy(mlo_ssid,int_token,sizeof(mlo_ssid));
-					  break;
-				  case QCA_MLO_MACADDR:
-					  int_token=strtok_r(NULL," ",&int_context);
-					  strlcpy(mlo_macaddr,int_token,sizeof(mlo_macaddr));
-					  break;
-				  default:
-					  wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Invalid  MLO parameter \n", __func__,  __LINE__);
-					  return RETURN_ERR;
-					  break;
-			      }
-               break;
-            }
-        }
-	}
-	if (strlen(mlogrp_name) == 0 ) {
-		wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d NO MLO grp given \n", __func__,  __LINE__);
-		return RETURN_ERR;
-	}
-
-       if (strlen(mlo_macaddr) == 0 || strlen(mlo_macaddr) > 17) {
-	    wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Invalid MLO MAC address given \n", __func__,  __LINE__);
-	    return RETURN_ERR;
-	}
-  
-    strlcpy(vap_index, mlostr, sizeof(mlostr));
-    strlcpy(ssid, mlo_ssid, sizeof(ssid));
-    sscanf(mlogrp_name, "mld%d", &mld_idx);
-
-    //MLD index can range from 0 to 23
-    if(mld_idx >= MAX_MLD_COUNT)
-    {
-	    wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d MLD index should be between 0 and 23\n", __func__,  __LINE__);
-        return RETURN_ERR;
-    }
-
-    // Don't allow duplicate MLD mac addresses
-    for(i = 0 ; i < MAX_MLD_COUNT; i++)
-    {
-        if(i == mld_idx)
-            continue;
-        if(strlen(g_wifi_singleWiPhy.mldInfo[i].mld_mac) != 0)
-        {
-            if(strncmp(g_wifi_singleWiPhy.mldInfo[i].mld_mac, mlo_macaddr, 17) == 0)
-            {
-	            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Already another MLD interface has the same MAC address.\n", __func__,  __LINE__);
-                return RETURN_ERR;
-            }
-        }
-    }
-
-    memset(mld_link, -1, sizeof(mld_link));
-    token = strtok_r(vap_index, ",", &saveptr1);
-    while(token != NULL)
-    {
-        ret = wifi_getApRadioIndex(atoi(token), &radioIndex);
-        if(ret == RETURN_ERR)
-        {
-            wifi_hal_dbg_print(WIFI_HAL_ERR,"Error %s:%d\n",__func__, __LINE__);
-            return RETURN_ERR;
-        }
-
-        mld_link[radioIndex] = atoi(token);
-        token = strtok_r(NULL, ",", &saveptr1);
-    }
-
-    memset(cmd, 0, sizeof(cmd));
-    memset(buf, 0, sizeof(buf));
-    snprintf(cmd,sizeof(cmd),"syscfg set wireless.mld%d.mld_ssid %s", mld_idx, mlo_ssid);
-    _syscmd(cmd, buf, sizeof(buf));
-    snprintf(cmd,sizeof(cmd),"syscfg set wireless.mld%d.mld_macaddr %s", mld_idx, mlo_macaddr);
-    _syscmd(cmd, buf, sizeof(buf));
-
-    ret = _syscmd("syscfg commit", buf, sizeof(buf));
-    if (ret != 0)
-    {
-        return RETURN_ERR;
-    }
-
-    ret = qca_updateMldLink(&g_wifi_singleWiPhy.mldInfo[mld_idx],mlo_macaddr, mlo_ssid);
-	if(ret == RETURN_ERR)
-	{
-        wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d Error in qca_updateMldLink",__func__, __LINE__);
-	    return RETURN_ERR;
-	}
-
-	return RETURN_OK;
-}
-#endif	
-
 INT qca_wifi_setAdvanceDFSConfiguration(int radioIndex, char *buff)
 {
+#if 0
 
 	char buf[MAX_BUF_SIZE] = {0};
 	int ret = 0;
@@ -32886,10 +34199,20 @@ INT qca_wifi_setAdvanceDFSConfiguration(int radioIndex, char *buff)
 		return RETURN_ERR;
 	}
 	token = strtok_r(buff,":",&context);
+        if (token == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d",__func__, __LINE__);
+            return RETURN_ERR;
+        }
 	snprintf(buf, sizeof(buf),"%s%d", RADIO_PREFIX, radioIndex);
 	for(int i = 0; i < sizeof(adv_dfs_options)/sizeof(adv_dfs_options[0]); i++)
 	{
 		memset(feature_name,0,sizeof(feature_name));
+                if(token == NULL)
+                {
+                        wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d",__func__, __LINE__);
+                        return RETURN_ERR;
+                }
 		sscanf(token,"%s",feature_name);
 		token = strtok_r(NULL,",",&context);
 		token = strtok_r(NULL,":",&context);
@@ -32918,6 +34241,7 @@ INT qca_wifi_setAdvanceDFSConfiguration(int radioIndex, char *buff)
 		}
 
 	}
+#endif
 	return RETURN_OK;
 }
 
@@ -33007,6 +34331,7 @@ INT qca_wifi_setApWmmParams(INT apIndex, char *buff)
 #ifndef _PLATFORM_IPQ807x
 INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 {
+#if 0
 	char buf[MAX_BUF_SIZE] = {0};
 	char cmd[MAX_CMD_SIZE] = {0};
 	int ret = 0;
@@ -33015,7 +34340,7 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 	char feature_name[20];
 	char *token;
 	char *context = NULL;
-	int set_Value,value,apIndex,set_Value2,i,flag = 0;
+        int set_Value, apIndex, set_Value2, i, value = 0,flag = 0;
 	char set_Value1[10]={0};
 	struct hostapd_params params;
 	char conf_file[MAX_CONF_SIZE] = {0};
@@ -33027,9 +34352,13 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 	 * 160 Mhz: {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x03, 0x0C, 0x30, 0xC0, 0x0};
 	 * 320 Mhz: {0x0003, 0x000C, 0x0030, 0x00C0, 0x0300, 0x0C00, 0x3000, 0xC000, 0x000F, 0x00F0,0x0F00, 0xF000, 0xF003, 0xF00C, 0xF030, 0xF0C0, 0xF300, 0xFC00, 0x003F, 0x00CF,0x030F, 0x0C0F, 0x300F, 0xC00F, 0x0};
 	 */
-	unsigned int puncture_pattern_80[]={0x2, 0x4, 0x8};
-	unsigned int puncture_pattern_160[] = {0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x0C, 0x30, 0xC0};
-	unsigned int puncture_pattern_320[] = {0x0003, 0x000C, 0x0030, 0x00C0, 0x0C00, 0x3000, 0xC000, 0x000F, 0x00F0,0xF000, 0xF003, 0xF00C, 0xF030, 0xF0C0, 0xFC00, 0x003F, 0x00CF,0x0C0F, 0x300F, 0xC00F};
+    unsigned int puncture_pattern_80[] = {0x1, 0x2, 0x4, 0x8, 0x0};
+    unsigned int puncture_pattern_160[] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x03,
+                                           0x0C, 0x30, 0xC0, 0x0};
+    unsigned int puncture_pattern_320[] = {0x0003, 0x000C, 0x0030, 0x00C0, 0x0300, 0x0C00, 0x3000,
+                                           0xC000, 0x000F, 0x00F0, 0x0F00, 0xF000, 0xF003, 0xF00C,
+                                           0xF030, 0xF0C0, 0xF300, 0xFC00, 0x003F, 0x00CF, 0x030F,
+                                           0x0C0F, 0x300F, 0xC00F, 0x0};
 	sscanf(buff,"puncture_strict:%d,get_bitmap:0,punct_bitmap:%s",&set_Value,&set_Value1);
 	set_Value2 = (int)strtol(set_Value1, NULL, 16);
 	wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,radioIndex);
@@ -33044,8 +34373,10 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 	}
 	if(radioIndex == wifi_radios.index_5g)
 		ath = PRI_5G;
+#if (MAX_NUM_RADIOS == 3)
 	else if(radioIndex == wifi_radios.index_6g)
 		ath = PRI_6G;
+#endif
 		memset(interface_name, 0, sizeof(interface_name));
 		ret = qca_GetInterfaceName(ath, interface_name);
 		if(ret == RETURN_ERR)
@@ -33053,6 +34384,11 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 			wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
 			return RETURN_ERR;
 		}
+	else
+	{
+		wifi_hal_dbg_print(WIFI_HAL_ERR,"Error: Received invalid radio index %d, Exiting %s:%d",radioIndex,__func__, __LINE__);
+		return RETURN_ERR;
+	}
 	snprintf(cmd,sizeof(cmd),"cfg80211tool %s get_mode | cut -d \":\" -f2", interface_name);
 	ret = _syscmd(cmd, buf1, sizeof(buf));
 	if (ret != 0)
@@ -33061,13 +34397,24 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 		return RETURN_ERR;
 	}
 	token = strtok_r(buff,":",&context);
+        if(token == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d",__func__, __LINE__);
+            return RETURN_ERR;
+        }
 	snprintf(buf, sizeof(buf),"%s%d", RADIO_PREFIX, radioIndex);
 	for(int j = 0; j < sizeof(preamble_puncturing_options)/sizeof(preamble_puncturing_options[0]); j++)
 	{
 		memset(feature_name,0,sizeof(feature_name));
+		if(token == NULL)
+		{
+			wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d",__func__, __LINE__);
+			return RETURN_ERR;
+		}
 		sscanf(token,"%s",feature_name);
 		token = strtok_r(NULL,",",&context);
-		token = strtok_r(NULL,":",&context);
+		if (token != NULL)
+			token = strtok_r(NULL,":",&context);
 		if(strcmp(feature_name, preamble_puncturing_options[j].param_name) == 0)
 		{
 			switch(preamble_puncturing_options[j].type)
@@ -33143,6 +34490,7 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 						}
 
 					}
+#if (MAX_NUM_RADIOS == 3)
 					else if (radioIndex == wifi_radios.index_6g)
 					{
 
@@ -33178,21 +34526,12 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 							}
 						}
 					}
+#endif
 					break;
 
 				case QCA_PREAMBLE_PUNCTURE_GET_BITMAP:
 					memset(buf,0,sizeof(buf));
-					if(radioIndex == wifi_radios.index_6g)
-                    {
-						ret = qca_GetCfg80211InterfaceName(16, buf);
-						if(ret == RETURN_ERR)
-						{
-							wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
-							return RETURN_ERR;
-						}
-                        link = qca_GetMldLink(16);
-                    }
-					else if(radioIndex == wifi_radios.index_5g)
+					if(radioIndex == wifi_radios.index_5g)
                     {
 						ret = qca_GetCfg80211InterfaceName(1, buf);
 						if(ret == RETURN_ERR)
@@ -33202,6 +34541,18 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 						}
                         link = qca_GetMldLink(1);
                     }
+#if (MAX_NUM_RADIOS == 3)
+					else if(radioIndex == wifi_radios.index_6g)
+                    {
+						ret = qca_GetCfg80211InterfaceName(16, buf);
+						if(ret == RETURN_ERR)
+						{
+							wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+							return RETURN_ERR;
+						}
+                        link = qca_GetMldLink(16);
+                    }
+#endif
 
 					if((ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, buf, link, IEEE80211_PARAM_PUNCTURE_BITMAP ,QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION,QCA_NL80211_VENDOR_SUBCMD_WIFI_PARAMS ,&value, sizeof(value))) < 0) {
 						wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d  Get_Bitmap:value : %x failed \n", __func__, __LINE__,  value);
@@ -33216,6 +34567,7 @@ INT qca_wifi_11be_Preamble_puncturing(INT radioIndex, char *buff)
 			}
 		}
 	}
+#endif
 	return RETURN_OK;
 }
 
@@ -33226,11 +34578,11 @@ INT qca_wifi_handle_adv_configs(char *buff, char *vap_id, char *ssid)
     int i = 0;
     int ret = 0;
     char feature_name[10] = {0};
-    char interface_name[10] = {0};
+    char interface_name[32] = {0};
     char option[256] = {0};
     char *context = NULL;
     int flag = 0;
-    int index;
+    int index = 0;
     bool wds_input = 0;
     bool maxcap_input = 0;
     bool mcuc_input = 0;
@@ -33266,6 +34618,11 @@ INT qca_wifi_handle_adv_configs(char *buff, char *vap_id, char *ssid)
 
         }else {
         token=strtok_r(NULL, ",", &context);
+        if(token == NULL)
+        {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"ERROR: NULL pointer encountered, Exiting %s:%d",__func__, __LINE__);
+            return RETURN_ERR;
+        }
         sscanf(token, "%s", interface_name);
         flag = 1;
         }
@@ -33322,6 +34679,13 @@ INT qca_wifi_handle_adv_configs(char *buff, char *vap_id, char *ssid)
         memset(feature_name, 0, sizeof(feature_name));
         strlcpy(feature_name,"mpsk",strlen("mpsk")+1);
     }
+#ifdef OFW_RDKB
+    else if((strstr(feature_name,"kickall") != NULL))
+    {
+        memset(feature_name, 0, sizeof(feature_name));
+        strlcpy(feature_name,"kickall",strlen("kickall")+1);
+    }
+#endif
 
 
 
@@ -33403,13 +34767,15 @@ INT qca_wifi_handle_adv_configs(char *buff, char *vap_id, char *ssid)
                         return RETURN_ERR;
                     }
                     break;
-                case QCA_SYSCFG_MLOPARAMS:
-                    if(qca_wifi_setAdvanceMLOConfiguration(params, vap_id, ssid) != RETURN_OK)
+#ifdef OFW_RDKB
+                case QCA_SYSCFG_KICKALL:
+                    if (wifi_kickAllAssociatedDevice(index) != RETURN_OK)
                     {
-                          wifi_hal_dbg_print(WIFI_HAL_ERR,"qca_wifi_setAdvanceMLOConfiguration function failed \n");
+                          wifi_hal_dbg_print(WIFI_HAL_ERR,"wifi_kickAllAssociatedDevice function failed \n");
                           return RETURN_ERR;
                     }
                     break;
+#endif
 
 #endif
 
@@ -33422,3 +34788,1221 @@ INT qca_wifi_handle_adv_configs(char *buff, char *vap_id, char *ssid)
     wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK Exiting %s\n", __FUNCTION__);
     return RETURN_OK;
 }
+
+// LGI specific functions
+#ifdef OFW_RDKB
+
+INT wifi_apply_customer_index (void)
+{
+    return RETURN_OK;
+}
+
+/* Get current value of softblock enable */
+INT wifi_getSoftBlockEnable(BOOL *enable)
+{
+    return RETURN_OK;
+}
+
+/* Enable Softblock feature in Community WiFi*/
+INT wifi_setSoftBlockEnable(BOOL enable)
+{
+    return RETURN_OK;
+}
+
+/* Clear softblock blacklist table */
+INT wifi_clearSoftBlockBlacklist()
+{
+    return RETURN_OK;
+}
+
+/* Get Softblock blackisted entries */
+INT wifi_getSoftBlockBlacklistEntries(INT band, ULONG *num, wifi_softblock_mac_table_t ** blackList)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getWpsStatus(INT apIndex, CHAR *output_string)
+{
+    char cmd[MAX_CMD_SIZE] = {0}, ifname[IFNAMSIZ] = {0};
+    char ctrl_interface[MAX_BUF_SIZE] = {0}, buffer[256] = {0};
+    char conf_file[MAX_CONF_SIZE] = {0};
+    int ret = 0,i = 0, radioIndex = -1;
+    int pbc_active = 0, wps_success = 0, wps_failure = 0;
+    FILE *fp = NULL;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d",__func__,__LINE__);
+
+    ret = qca_mapbsstype_status(apIndex);
+    if ( (ret == MAP_BSS_TYPE_TEARDOWN ) || (ret == RETURN_ERR )  ) { /* MESH skip bringing up of teardown vaps */
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"RETURN_ERR, %s:%d\n",__func__, __LINE__);
+        return RETURN_OK;
+    }
+
+    ret = qca_GetCfg80211InterfaceName(apIndex, ifname);
+    if(ret == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"RETURN_ERR, unable to get the ifname %s:%d\n",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    ret = qca_GetHostapdConfName(apIndex, conf_file);
+    if(ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"RETURN_ERR, unable to get hostapd conf name %s:%d\n",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    ret = qca_FileParamRead(conf_file,"ctrl_interface",ctrl_interface,
+            sizeof(ctrl_interface));
+    if(ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"Error reading 'ctrl_interface' param "
+                "from %s", conf_file);
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd), "hostapd_cli -p %s -i %s wps_get_status",
+            ctrl_interface, ifname);
+
+    fp = popen(cmd, "r");
+    if (fp == NULL) {
+        perror("popen failed");
+        return RETURN_ERR;
+    }
+
+    while (fgets(buffer, sizeof(buffer), fp) != NULL) {
+        if (strstr(buffer, "PBC Status: Active")) {
+            pbc_active = 1;
+        } else if (strstr(buffer, "Last WPS result: Success")) {
+            wps_success = 1;
+        } else if (strstr(buffer, "Last WPS result: Failed")) {
+            wps_failure = 1;
+        }
+    }
+
+    pclose(fp);
+
+    if (pbc_active) {
+        strlcpy(output_string, "Inprogress", OUTPUT_STRING_SIZE);
+    } else if ((!pbc_active) && (wps_success)) {
+        strlcpy(output_string, "Success", OUTPUT_STRING_SIZE);
+    } else if (wps_failure) {
+        strlcpy(output_string, "Failure", OUTPUT_STRING_SIZE);
+    } else {
+        strlcpy(output_string, "Success", OUTPUT_STRING_SIZE);
+    }
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Status: %s", output_string);
+
+    return RETURN_OK;
+}
+
+INT wifi_getBandSteeringEnable_perSSID(INT ifIndex, BOOL *enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setBandSteeringEnable_perSSID(INT ifIndex, BOOL enable)
+{
+    return RETURN_OK;
+}
+
+/*Get RSSI threshold for 5 GHz (dBm)*/
+INT wifi_getBandSteeringRSSIThreshold_perSSID(INT ifIndex, INT *RSSIThr)
+{
+    return RETURN_OK;
+}
+
+/*Set RSSI threshold for 5 GHz (dBm)*/
+INT wifi_setBandSteeringRSSIThreshold_perSSID(INT ifIndex, INT RSSIThr)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getBandSteeringDeltaThreshold_perSSID(INT ifIndex, unsigned int *deltaThreshold)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setBandSteeringDeltaThreshold_perSSID(INT ifIndex, unsigned int deltaThreshold)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getBandSteeringBlacklistTimeout_perSSID(INT ifIndex, unsigned int *blacklistTimeout)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setBandSteeringBlacklistTimeout_perSSID(INT ifIndex, unsigned int blacklistTimeout)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getBandSteeringActive_perSSID(INT ifIndex, BOOL *active)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getBandSteering5GCapableEntries_perSSID(INT ifIndex, ULONG *num, wifi_5gcapable_table_t ** table)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getBandSteering24GBlacklistEntries_perSSID(INT ifIndex, ULONG *num, wifi_24gblacklist_table_t ** table)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setBandSteeringClear5GCapableTable(BOOL clear)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setBandSteeringClear24GTempBlacklistTable(BOOL clear)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandEnable(INT band, BOOL * enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandEnable(INT band, BOOL enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandMode(INT band, CHAR *mode)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandMode(INT band, ULONG mode)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandWeights(INT band, CHAR *weights, INT size)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandWeights(INT band, CHAR *weights)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandDistributionType(INT band, CHAR *distribType)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandDistributionType(INT band, CHAR *distribType)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandWaitThreshold(INT band, ULONG *thresholdTime)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandWaitThreshold(INT band, ULONG thresholdTime)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandDirection(INT band, CHAR *direction)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandDirection(INT band, ULONG direction)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandStaWeight(INT band, CHAR *staWeight)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandStaWeight(INT band, CHAR *staWeight)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandMWWEnable(INT band, BOOL * enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandMWWEnable(INT band, BOOL enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmBandMWWWeight(INT band, CHAR *mwwWeight)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setAtmBandMWWWeight(INT band, CHAR *mwwWeight)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getAtmStationAirtime(wlan_ATM_report_t **pStationReport, INT *stationNumber)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getSupportRatesBitmapControlFeature(BOOL *enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setSupportRatesBitmapControlFeature(BOOL enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getSupportRatesDisableBasicRates(INT ssidIndex, CHAR *rate)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setSupportRatesDisableBasicRates(INT ssidIndex, CHAR *rate)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getSupportRatesDisableSupportedRates(INT ssidIndex, CHAR *rate)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setSupportRatesDisableSupportedRates(INT ssidIndex, CHAR *rate)
+{
+    return RETURN_OK;
+}
+
+/* -------------------------------------------------------------------- */
+
+INT wifi_getApInactiveAssociatedDeviceDiagnosticResult(char *filename,wifi_associated_dev3_t **associated_dev_array, unsigned int *output_array_size)
+{
+    return RETURN_ERR;
+}
+
+INT wifi_getApPMKCacheInterval(INT apIndex, unsigned int *output_uint)
+{
+    // TODO: Implement for QCA Driver
+    int interval = 300;
+    *output_uint = interval;
+
+    return RETURN_OK;
+}
+
+INT wifi_setApPMKCacheInterval(INT apIndex, unsigned int number)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getApRadiusReAuthInterval(INT apIndex, unsigned int *interval)
+{
+    *interval = 3600;
+
+    return RETURN_OK;
+}
+
+INT wifi_getRadioDfsMoveBackEnable (INT radioIndex, BOOL *output_bool)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setRadioDfsMoveBackEnable (INT radioIndex, BOOL enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getRadioExcludeDfs (INT radioIndex, BOOL *output_bool)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setRadioExcludeDfs (INT radioIndex, BOOL enable)
+{
+    return RETURN_OK;
+}
+
+/* for 2.4GHz, output_weights are for channels: 1, 6, 11
+    for 5GHz, output_weights are for channels: 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140 */
+INT wifi_getRadioChannelWeights (INT radioIndex, ULONG *output_weights)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setRadioChannelWeights (INT radioIndex, const ULONG *output_weights)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getApRadiusTransportInterface (unsigned int *RadiusInterface)
+{
+    *RadiusInterface = 0;
+
+    return RETURN_OK;
+}
+
+INT wifi_setApRadiusTransportInterface (unsigned int RadiusInterface)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getApSecuritySecondaryAcctServer(INT apIndex, CHAR *IP_output, unsigned int *Port_output, CHAR *AcctSecret_output)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setApSecuritySecondaryAcctServer(INT apIndex, CHAR *IPAddress, unsigned int port, CHAR *AcctSecret)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getApWmmOgAckPolicy(INT apIndex, BOOL *output)
+{
+#if 0
+    char cmd[IFNAMSIZ] = {0};
+    int ret = 0;
+    int link;
+    unsigned int value = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "Inside %s:%d:%d\n", __func__, __LINE__, apIndex);
+
+    if(!output)
+    {
+        return RETURN_ERR;
+    }
+
+    if (!isValidAPIndex(apIndex))
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Invalid AP Index value\n");
+        return RETURN_ERR;
+    }
+
+    memset(cmd, 0, sizeof(cmd));
+    ret = qca_GetCfg80211InterfaceName(apIndex, cmd);
+    if (ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_ERR, Exiting %s:%d\n", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    link = qca_GetMldLink(apIndex);
+
+    ret = send_command_get_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, link, IEEE80211_WMMPARAMS_NOACKPOLICY, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDORSUBCMD_WMM_PARAMS, &value, sizeof(value));
+
+    if (ret < 0)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "Failed to get ACK Policy: %d\n", ret);
+        return RETURN_ERR;
+    }
+
+    *output = (value != 0) ? TRUE : FALSE;
+#endif
+    return RETURN_OK;
+
+}
+
+//Get the current Operating Channel Bandwidth. eg "20MHz", "40MHz", "80MHz", "80+80MHz", "160MHz"
+//The output_string max length is given by the len argument. Implementations may assuse at least 64 bytes.
+int wifi_getCurrentRadioOperatingChannelBandwidth(int radioIndex, char *output_string, unsigned int len)
+{
+    char tempBuffer[64];
+
+    if (wifi_getRadioOperatingChannelBandwidth(radioIndex, tempBuffer) != RETURN_OK)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"wifi_getRadioOperatingChannelBandwidth failed for radioIndex %s:%d:%d\n",__func__, __LINE__, radioIndex);
+        return RETURN_ERR;
+    }
+    snprintf(output_string, len, "%s", tempBuffer);
+
+    return RETURN_OK;
+}
+
+INT wifi_getRadioConfiguredChannel(INT radioIndex, ULONG *cfgdChannel)
+{
+    char buf[MAX_BUF_SIZE] = {0};
+    char cmd[MAX_CMD_SIZE] = {0};
+    int ret = -1;
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, radioIndex);
+
+    snprintf(cmd, sizeof(cmd), "wireless.wifi%d.channel", radioIndex);
+    ret =  qcconfig_get_param(cmd, buf, sizeof(buf));
+    if((ret != 0) && (strlen(buf) == 0)) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "WiFi radios are not detected %s:%d radio-index:%d \n", __func__, __LINE__, radioIndex);
+        return RETURN_ERR;
+    }
+
+    *cfgdChannel = atoi(buf);
+
+    if (!cfgdChannel) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG, "Unable to fetch the configured channel for the radio:%d %s:%d \n", radioIndex, __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    return RETURN_OK;
+}
+
+INT wifi_setRadioRetryLimit(INT radioIndex, ULONG val)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getRadioRetryLimit(INT radioIndex, ULONG *output_ulong)
+{
+    *output_ulong = 7;
+
+    return RETURN_OK;
+}
+
+//Get the Operating channel number, or the configured one while ApplySetting is in progress
+int wifi_getRadioRunningChannel(int radioIndex, unsigned long *output_ulong)
+{
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    int apIndex;
+    int ret = 0, be_enabled = -1;
+    char if_name[IFNAMSIZ] = {0};
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, radioIndex);
+
+    if(!output_ulong)
+    {
+        return RETURN_ERR;
+    }
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+
+    if(radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    apIndex = qca_getDefaultApIndex(radioIndex);
+
+    if(!isValidAPIndex(apIndex))
+    {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"Default Interface %s%d is not Enabled", AP_PREFIX, apIndex);
+        return RETURN_ERR;
+    }
+
+    ret = qca_GetCfg80211InterfaceName(apIndex, if_name);
+    if(ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Exiting %s:%d\n",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    be_enabled = qca_Is11beEnabled(radioIndex);
+    if (be_enabled)
+        snprintf(cmd, sizeof(cmd), "iw dev %s info | grep \"link %d:\" -A 2 | grep channel | cut -d ' ' -f4", if_name, qca_GetHwLinkId(radioIndex));
+    else
+        snprintf(cmd, sizeof(cmd), "iw dev %s info | grep channel | cut -d ' ' -f2", if_name);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if ((ret != 0) && (strlen(buf) == 0))
+    {
+        return RETURN_ERR;
+    }
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d channel: %s\n",__func__, __LINE__, buf);
+    sscanf(buf,"%lu", output_ulong);
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d\n",__func__, __LINE__);
+    return RETURN_OK;
+}
+
+//>> Deprecated: used for old RDKB code.
+INT wifi_getRadioWifiTrafficStats(INT radioIndex, wifi_radioTrafficStats_t *output_struct)
+{
+  INT status = RETURN_ERR;
+  output_struct->wifi_PLCPErrorCount = 0;
+  output_struct->wifi_FCSErrorCount = 0;
+  output_struct->wifi_InvalidMACCount = 0;
+  output_struct->wifi_PacketsOtherReceived = 0;
+  output_struct->wifi_Noise = 0;
+  status = RETURN_OK;
+  return status;
+}
+
+INT wifi_getRadiusLocationData(INT index, CHAR *loc_data)
+{
+    return RETURN_ERR;
+}
+
+INT wifi_setRadiusLocationData(INT band, CHAR *loc_data)
+{
+    return RETURN_OK;
+}
+
+INT wifi_switchBand(char *interface_name, INT radioIndex, char *freqBand)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getRadiusOperatorName(INT index, CHAR *op_name)
+{
+    return RETURN_ERR;
+}
+
+INT wifi_setRadiusOperatorName(INT band, CHAR *op_name)
+{
+    return RETURN_OK;
+}
+
+// Kick all the associated device from all AP.
+INT wifi_kickAllAssociatedDevice(INT apIndex)
+{
+#if 0
+    char ntoa[MAC_STRING_LENGTH + 1] = {0};
+    char ifname[IFNAMSIZ];
+    int ret = RETURN_OK, num, num_devices = 0;
+    client_results_t *listing = NULL;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__, apIndex);
+
+    if(!isValidAPIndex(apIndex))
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Invalid ap index:%d %s:%d\n", apIndex, __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    ret = qca_GetCfg80211InterfaceName(apIndex, ifname);
+    if(ret == RETURN_ERR)
+    {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Unable to fetch the interface name %s:%d\n", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    ret = wifi_getAPConnectedClientsList(apIndex, &num_devices, &(listing));
+    if(ret == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Unable to fetch client details", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    for(num = 0; num < num_devices; num++) {
+        ether_mac2string(ntoa, listing[num].mac_addr);
+        ret = wifi_kickApAssociatedDevice(apIndex, ntoa);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Unable to kickout the client %s", __func__, __LINE__,ntoa);
+        }
+    }
+
+    if (listing != NULL) {
+        free(listing);
+        listing = NULL;
+    }
+#endif
+    return RETURN_OK;
+}
+
+INT wifi_pushChannel(INT radioIndex, unsigned int channel)
+{
+    char cmd[128];
+    char buf[1024];
+    int  apIndex;
+
+    return 0;
+}
+
+INT wifi_pushChannelMode(INT radioIndex)
+{
+    //Apply Channel mode, pure mode, etc that been set by wifi_setRadioChannelMode() instantly
+    return RETURN_ERR;
+}
+
+INT wifi_pushDefaultValues(INT radioIndex)
+{
+    //Apply Comcast specified default radio settings instantly
+    //AMPDU=1
+    //AMPDUFrames=32
+    //AMPDULim=50000
+    //txqueuelen=1000
+
+    return RETURN_ERR;
+}
+
+INT wifi_pushTxChainMask(INT radioIndex)
+{
+    //Apply default TxChainMask instantly
+    return RETURN_ERR;
+}
+
+INT wifi_pushRxChainMask(INT radioIndex)
+{
+    //Apply default RxChainMask instantly
+    return RETURN_ERR;
+}
+
+/* Set the reauthentication interval for radius authenticated clients*/
+INT wifi_setApRadiusReAuthInterval(INT apIndex, unsigned int interval)
+{
+    return RETURN_OK;
+}
+
+INT wifi_setDTIMInterval(INT apIndex, INT dtimInterval)
+{
+    //save config and apply instantly
+    return RETURN_ERR;
+}
+
+INT wifi_setPreferPrivateConnection(BOOL enable)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getApAclDevicesList(INT apIndex, CHAR **macArray, CHAR **devArray, unsigned int *buf_size)
+{
+    return RETURN_OK;
+}
+
+INT wifi_getRadioRegionCode(INT radioIndex, CHAR *output_string)
+{
+#if 0
+    char cmd[MAX_CMD_SIZE] = {0};
+    char buf[MAX_BUF_SIZE] = {0};
+    int ret = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d\n",__func__, __LINE__,
+                       radioIndex);
+
+    if (output_string == NULL)
+    {
+        return RETURN_ERR;
+    }
+
+    radioIndex = qca_getRadioIndexFromRDKIndex(radioIndex);
+    if(radioIndex == RETURN_ERR)
+    {
+        return RETURN_ERR;
+    }
+
+    memset(cmd, 0, sizeof(cmd));
+    memset(buf, 0, sizeof(buf));
+    snprintf(cmd,sizeof(cmd),"%s%d",RADIO_PREFIX, radioIndex);
+
+    /* Region should be same across the radios*/
+    if((ret = send_command_set_cfg80211(qca_nl_drv_ctx.g_cfg80211_ctx, cmd, MLO_INVALID_LINK_ID, 0, QCA_NL80211_VENDOR_SUBCMD_GET_WIFI_CONFIGURATION, QCA_NL80211_VENDORSUBCMD_COUNTRY_CONFIG, buf, sizeof(buf)) < 0)) {
+        wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_ERR, Unable to get Region for Radio:%s %s:%d\n", cmd,__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    strlcpy(output_string, buf, sizeof(buf));
+#endif
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "RETURN_OK, Exiting %s:%d\n", __func__, __LINE__);
+    return RETURN_OK;
+
+}
+
+INT wifi_getDefaultSsid(INT index, CHAR *default_ssid)
+{
+    default_ssid = "ssid-default";
+    return RETURN_OK;
+}
+
+void wifi_apply() {
+    return;
+}
+
+void wifi_steerTriggered_callback_register(wifi_steerTriggered_callback callback_proc, CHAR *module)
+{
+    return;
+}
+
+INT wifi_getDefaultPassword(INT index, CHAR *default_password)
+{
+    default_password = "qrdk@123";
+    return RETURN_OK;
+}
+
+INT wifi_getZeroWaitDFSChannelsStatus(unsigned int radioIndex, wifi_zwdf_list_t **ListOfDFSChannelStatus)
+{
+    (void)radioIndex;
+
+    if (ListOfDFSChannelStatus) {
+        *ListOfDFSChannelStatus = NULL;
+    }
+
+    return RETURN_ERR;
+}
+
+#define OFW_RADIUS_ACCOUNT_ENABLE "wireless.ath%d.radius.acct.enable"
+#define OFW_RADIUS_ACCOUNT_PRI_SERVER "wireless.ath%d.radius.acct.pri_server"
+#define OFW_RADIUS_ACCOUNT_PRI_PORT "wireless.ath%d.radius.acct.pri_port"
+#define OFW_RADIUS_ACCOUNT_PRI_SECRET "wireless.ath%d.radius.acct.pri_secret"
+#define OFW_RADIUS_ACCOUNT_INTERIM_INTERVAL "wireless.ath%d.radius.acct.interim_interval"
+
+INT wifi_setApSecurityAcctInterimInterval(INT apIndex, unsigned int NewInterval)
+{
+    char conf_file[MAX_CONF_SIZE] = {0};
+    char interim_intvl[MAX_BUF_SIZE] = {0};
+    INT ret = 0;
+    struct hostapd_params params;
+    char cmd[MAX_CMD_SIZE];
+    char buf[MAX_BUF_SIZE] = {0};
+    BOOL radius_acct_enable = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Setting accounting interim interval",
+        __func__, __LINE__);
+
+    if (!isValidAPIndex(apIndex)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value %d", __func__,__LINE__,
+            apIndex);
+        return RETURN_ERR;
+    }
+
+    if (NewInterval < 60 && NewInterval !=0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Accounting interim interval can be set to min 60"
+            " seconds or disabled", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd), "qc-config set " OFW_RADIUS_ACCOUNT_INTERIM_INTERVAL " %d", apIndex, NewInterval);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to set accounting interim interval",
+            __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    ret = wifi_getRADIUSAcctEnable(apIndex, &radius_acct_enable);
+    if (ret != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to get RADIUS accounting enable"
+            " value for AP Index %d. return value = %d", __func__, __LINE__, apIndex, ret);
+        return RETURN_ERR;
+    }
+
+    if (radius_acct_enable) {
+        ret = qca_GetHostapdConfName(apIndex, conf_file);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to get hostapd conf file name for AP"
+                " Index %d", __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        snprintf(interim_intvl, sizeof(interim_intvl), "%d", NewInterval);
+
+        params.name = "radius_acct_interim_interval";
+        params.value = interim_intvl;
+
+        ret = qca_FileParamWrite(conf_file, &params, 1);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to set accounting interim interval"
+                " in hostapd conf file for AP Index %d", __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        ret = qca_hostapdProcessUpdate(apIndex, conf_file, &params, 1);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to trigger hostapd update for AP Index %d",
+                __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        if (!g_reload_oneshot) {
+            wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Reloading hostapd for ap Index %d", __func__,
+                __LINE__, apIndex);
+            if (qca_reloadAp(apIndex, conf_file)==RETURN_ERR) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to reload AP with new hostapd conf file %s "
+                    "for AP Index %d", __func__, __LINE__, conf_file, apIndex);
+                    return RETURN_ERR;
+            }
+        }
+    }
+
+    return RETURN_OK;
+}
+
+INT wifi_getApSecurityAcctInterimInterval(INT apIndex, unsigned int *Interval_output)
+{
+    INT ret = 0;
+    char cmd[MAX_CMD_SIZE];
+    char buf[MAX_BUF_SIZE] = {0};
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Getting accounting interim interval",
+        __func__, __LINE__);
+
+    if (Interval_output == NULL) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Invalid NULL pointer", __func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    if (!isValidAPIndex(apIndex)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value \n",__func__,__LINE__);
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd), "qc-config get " OFW_RADIUS_ACCOUNT_INTERIM_INTERVAL, apIndex);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != 0 ) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to execute %s", __func__, __LINE__, cmd);
+        return RETURN_ERR;
+    }
+    buf[strcspn(buf, "\n")] = '\0';
+    *Interval_output = atoi(buf);
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d accounting interim interval is %d",
+        __func__, __LINE__, *Interval_output);
+
+    return RETURN_OK;
+}
+
+INT wifi_setApSecurityAcctServer(INT apIndex, CHAR *IPAddress, unsigned int port, CHAR *AcctSecret)
+{
+    char conf_file[MAX_CONF_SIZE] = {0};
+    struct hostapd_params params[3] = {0};
+    int ret;
+    int param_count = 0;
+    char port_str[MAX_BUF_SIZE];
+    BOOL radius_acct_enable = FALSE;
+    int offset = 0;
+    char cmd[MAX_CMD_SIZE];
+    char buf[MAX_BUF_SIZE] = {0};
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Setting RADIUS accounting server", __func__, __LINE__);
+    if (!isValidAPIndex(apIndex)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value %d", __func__,__LINE__,
+            apIndex);
+        return RETURN_ERR;
+    }
+
+    if (qca_GetHostapdConfName(apIndex, conf_file) != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to get hostapd conf file name for AP"
+            " Index %d", __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
+
+    if (IPAddress != NULL) {
+        offset += snprintf(cmd + offset, sizeof(cmd) - offset, "qc-config set "
+            OFW_RADIUS_ACCOUNT_PRI_SERVER " %s; ",  apIndex, IPAddress);
+        params[param_count].name = "acct_server_addr";
+        params[param_count].value = IPAddress;
+        param_count++;
+    }
+    if (port != 0) {
+        offset += snprintf(cmd + offset, sizeof(cmd) - offset, "qc-config set "
+            OFW_RADIUS_ACCOUNT_PRI_PORT " %d; ", apIndex, port);
+        snprintf(port_str, sizeof(port_str), "%d", port);
+        params[param_count].name = "acct_server_port";
+        params[param_count].value = port_str;
+        param_count++;
+    }
+    if (AcctSecret != NULL) {
+        offset += snprintf(cmd + offset, sizeof(cmd) - offset, "qc-config set "
+            OFW_RADIUS_ACCOUNT_PRI_SECRET " %s; ", apIndex, AcctSecret);
+        params[param_count].name = "acct_server_shared_secret";
+        params[param_count].value = AcctSecret;
+        param_count++;
+    }
+
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to update RADIUS accounting server"
+            " parameters for AP Index %d. return value = %d", __func__, __LINE__, apIndex, ret);
+        return RETURN_ERR;
+    }
+
+    ret = wifi_getRADIUSAcctEnable(apIndex, &radius_acct_enable);
+    if (ret != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to get RADIUS accounting enable"
+            " value for AP Index %d. return value = %d", __func__, __LINE__, apIndex, ret);
+        return RETURN_ERR;
+    }
+
+    if (radius_acct_enable) {
+        ret = qca_FileParamWrite(conf_file, params, param_count);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to set accounting interim interval"
+                " in hostapd conf file for AP Index %d", __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        ret = qca_hostapdProcessUpdate(apIndex, conf_file, params, param_count);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to trigger hostapd update for AP Index %d",
+                __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        if (!g_reload_oneshot) {
+            wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Reloading hostapd for ap Index %d", __func__,
+                __LINE__, apIndex);
+            if (qca_reloadAp(apIndex, conf_file)==RETURN_ERR) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to reload AP with new hostapd conf file"
+                    "%s for AP Index %d", __func__, __LINE__, conf_file, apIndex);
+                    return RETURN_ERR;
+            }
+        }
+    }
+
+    return RETURN_OK;
+}
+
+INT wifi_getApSecurityAcctServer(INT apIndex, CHAR *IP_output, unsigned int *Port_output, CHAR *AcctSecret_output)
+{
+    char cmd[MAX_CMD_SIZE];
+    char buf[MAX_BUF_SIZE];
+    int ret = 0;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"Inside %s:%d:%d", __func__, __LINE__,
+                       apIndex);
+
+    if (IP_output == NULL || Port_output == NULL || AcctSecret_output == NULL) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid parameters", __func__,__LINE__);
+        return RETURN_ERR;
+    }
+
+    if (!isValidAPIndex(apIndex)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    memset(buf, 0, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "qc-config get " OFW_RADIUS_ACCOUNT_PRI_SERVER, apIndex);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get RADIUS accounting server address"
+            " for APIndex %d", __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
+    buf[strcspn(buf, "\n")] = '\0';
+    strlcpy(IP_output, buf, sizeof(buf));
+
+    memset(buf, 0, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "qc-config get " OFW_RADIUS_ACCOUNT_PRI_PORT, apIndex);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get RADIUS accounting server port"
+            " for APIndex %d", __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
+    buf[strcspn(buf, "\n")] = '\0';
+    *Port_output = atoi(buf);
+
+    memset(buf, 0, sizeof(buf));
+    snprintf(cmd, sizeof(cmd), "qc-config get " OFW_RADIUS_ACCOUNT_PRI_SECRET, apIndex);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get RADIUS accounting server shared"
+            " secret for APIndex %d", __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
+    buf[strcspn(buf, "\n")] = '\0';
+    strlcpy(AcctSecret_output, buf, sizeof(buf));
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"RETURN_OK, Exiting %s:%d",__func__, __LINE__);
+
+    return RETURN_OK;
+}
+
+INT wifi_getRADIUSAcctEnable(INT apIndex, BOOL *enable)
+{
+    char buf[MAX_BUF_SIZE] = {0};
+    char cmd[MAX_CMD_SIZE];
+    int ret;
+
+    if (!isValidAPIndex(apIndex)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd), "qc-config get " OFW_RADIUS_ACCOUNT_ENABLE, apIndex);
+    ret = _syscmd(cmd, buf, sizeof(buf));
+    if (ret != RETURN_OK) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get RADIUS account enable for APIndex %d",
+            __func__, __LINE__, apIndex);
+        return RETURN_ERR;
+    }
+    buf[strcspn(buf, "\n")] = '\0';
+    *enable = (atoi(buf) == 1) ? TRUE : FALSE;
+
+    wifi_hal_dbg_print(WIFI_HAL_DBG,"%s:%d RETURN_OK, Exiting ",__func__, __LINE__);
+
+    return RETURN_OK;
+}
+
+int qca_getNASIdentifier(int apIndex, char *nasid, int size)
+{
+    int ret;
+    int be_enabled = 0;
+    char bssid[MAX_BUF_SIZE] = {0};
+    char bssid_path[MAX_CMD_SIZE];
+    int link_id = -1;
+    int mld_idx = -1;
+    FILE *fp = NULL;
+    int radioIndex;
+
+    ret = wifi_getApRadioIndex(apIndex, &radioIndex);
+    if (ret == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+    be_enabled = qca_Is11beEnabled(radioIndex);
+    if (be_enabled) {
+        link_id = qca_GetHwLinkId(radioIndex);
+        qca_GetMldIndex(apIndex, &mld_idx);
+        snprintf(bssid_path, sizeof(bssid_path), "/sys/class/net/mld%d/link%d/address_link%d",
+                mld_idx, link_id, link_id);
+    } else {
+        snprintf(bssid_path, sizeof(bssid_path), "/sys/class/net/ath%d/address", apIndex);
+    }
+    fp = fopen(bssid_path, "r");
+    if (!fp) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to open %s", __func__, __LINE__, bssid_path);
+        return RETURN_ERR;
+    }
+    fgets(bssid, sizeof(bssid), fp);
+    fclose(fp);
+    for (int i = 0; i < strlen(bssid); i++) {
+        if (bssid[i] == ':') {
+            bssid[i] = '-';
+        }
+    }
+    bssid[strcspn(bssid, "\n")] = '\0';
+    snprintf(nasid, size, "qca.rad.act.%s", bssid);
+
+    return RETURN_OK;
+}
+
+INT wifi_setRADIUSAcctEnable(INT apIndex, BOOL enable)
+{
+    char buf[MAX_BUF_SIZE] = {0};
+    char cmd[MAX_CMD_SIZE];
+    char conf_file[MAX_CONF_SIZE];
+    char pri_acct_ip[MAX_BUF_SIZE] = {0};
+    unsigned int pri_acct_port = 0;
+    char pri_acct_secret[MAX_BUF_SIZE] = {0};
+    int interim_interval = 0;
+    struct hostapd_params params[5] = {0};
+    int param_count = 0;
+    char port_str[MAX_BUF_SIZE];
+    char interim_interval_str[MAX_BUF_SIZE];
+    char nas_identifier[MAX_BUF_SIZE] = {0};
+    int ret;
+
+    if (!isValidAPIndex(apIndex)) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Invalid AP Index value",__func__, __LINE__);
+        return RETURN_ERR;
+    }
+
+    if (qca_GetHostapdConfName(apIndex, conf_file) == RETURN_ERR) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get conf_file for APIndex %d",
+            __func__, __LINE__,apIndex);
+        return RETURN_ERR;
+    }
+
+    snprintf(cmd, sizeof(cmd), "qc-config set " OFW_RADIUS_ACCOUNT_ENABLE " %d",
+        apIndex, enable ? 1 : 0);
+    ret =  _syscmd(cmd, buf, sizeof(buf));
+    if (ret != 0) {
+        wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Error executing %s", __func__, __LINE__, cmd);
+        return RETURN_ERR;
+    }
+
+    if (enable) {
+        ret = wifi_getApSecurityAcctServer(apIndex, pri_acct_ip, &pri_acct_port, pri_acct_secret);
+        if (ret != RETURN_OK) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get pri_acct_ip, pri_acct_port and pri_acct_secret",
+                __func__, __LINE__);
+            return RETURN_ERR;
+        }
+        if (strlen(pri_acct_ip)) {
+            params[param_count].name = "acct_server_addr";
+            params[param_count].value = pri_acct_ip;
+            param_count++;
+        }
+        if (pri_acct_port) {
+            snprintf(port_str, sizeof(port_str), "%d", pri_acct_port);
+            params[param_count].name = "acct_server_port";
+            params[param_count].value = port_str;
+            param_count++;
+        }
+        if (strlen(pri_acct_secret)) {
+            params[param_count].name = "acct_server_shared_secret";
+            params[param_count].value = pri_acct_secret;
+            param_count++;
+        }
+        ret = wifi_getApSecurityAcctInterimInterval(apIndex, &interim_interval);
+        if (ret != RETURN_OK) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get acct_interim_interval",
+                __func__, __LINE__);
+            return RETURN_ERR;
+        }
+        if (interim_interval) {
+            snprintf(interim_interval_str, sizeof(interim_interval_str), "%d", interim_interval);
+            params[param_count].name = "radius_acct_interim_interval";
+            params[param_count].value = interim_interval_str;
+            param_count++;
+        }
+
+        ret = qca_getNASIdentifier(apIndex, nas_identifier, sizeof(nas_identifier));
+        if (ret != RETURN_OK) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR,"%s:%d Failed to get nas_identifier for APIndex %d",
+                __func__, __LINE__,apIndex);
+            return RETURN_ERR;
+        }
+        if (strlen(nas_identifier)) {
+            params[param_count].name = "nas_identifier";
+            params[param_count].value = nas_identifier;
+            param_count++;
+        }
+
+        ret = qca_FileParamWrite(conf_file, params, param_count);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to set RADIUS accounting settings"
+                " in hostapd conf file for AP Index %d", __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        ret = qca_hostapdProcessUpdate(apIndex, conf_file, params, param_count);
+        if (ret == RETURN_ERR) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to trigger hostapd update for AP Index %d",
+                __func__, __LINE__, apIndex);
+            return RETURN_ERR;
+        }
+
+        if (!g_reload_oneshot) {
+            wifi_hal_dbg_print(WIFI_HAL_DBG, "%s:%d Reloading hostapd for ap Index %d", __func__,
+                __LINE__, apIndex);
+            if (qca_reloadAp(apIndex, conf_file)==RETURN_ERR) {
+                wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to reload AP with new hostapd conf file"
+                    "%s for AP Index %d", __func__, __LINE__, conf_file, apIndex);
+                    return RETURN_ERR;
+            }
+        }
+    } else {
+        /* Remove RADIUS Accounting params from hostapd conf file */
+        snprintf(cmd, sizeof(cmd), "sed -i \"/^acct_server_addr=\\|"
+            "^acct_server_port=\\|^acct_server_shared_secret=\\|^radius_acct_interim_interval=\\|"
+            "^nas_identifier=/d\" %s", conf_file);
+        ret = _syscmd(cmd, buf, sizeof(buf));
+        if (ret != 0) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Failed to remove RADIUS Accounting params"
+                " from hostapd conf file %s for AP Index %d", __func__, __LINE__, conf_file,
+                apIndex);
+        }
+
+        ret = qca_hostapdRaw_Rem_Add(apIndex);
+        if (ret != RETURN_OK) {
+            wifi_hal_dbg_print(WIFI_HAL_ERR, "%s:%d Raw remove add of hostapd config failed"
+                " for AP Index %d", __func__, __LINE__, apIndex);
+        }
+    }
+
+    return RETURN_OK;
+}
+
+#endif

@@ -1189,6 +1189,17 @@ INT platform_hal_GetRouterRegion(CHAR* pValue)
 /* Utility apis to return common parameters from firewall_lib.c */
 char *get_current_wan_ifname()
 {
+    char *interface_names[]={"erouter0", "wwan0", NULL};//list of available wan interfaces
+    char interface_name[128]="";
+    unsigned int i;
+
+    execute_cmd("ip r | grep default | head -n1 | cut -d ' ' -f5", interface_name);
+    for (i=0; interface_names[i]!=NULL; i++) {
+        if (!strcmp(interface_names[i],interface_name)) {
+            return interface_names[i];
+        }
+    }
+
     return "0";
 }
 
@@ -1691,3 +1702,149 @@ INT platform_hal_GetChipTemperature(UINT chipIndex, ULONG *pTempValue)
 {
     return RETURN_FAILURE;
 }
+
+/*
+ * LGI Specific function
+*/
+#ifdef OFW_RDKB
+
+int platform_hal_GetCustomerIndex (void)
+{
+    // Get the customer Index from LGI
+    return 8;
+}
+
+int platform_hal_GetProductClass (char *pValue)
+{
+    return RETURN_ERR;
+}
+
+int platform_hal_GetCmMacAddress (char *pValue, unsigned int len)
+{
+    unsigned char mac[6];
+
+    if (len == 0)
+        return RETURN_ERR;
+
+    pValue[0] = 0;
+
+    mac[0] = 0x11;
+    mac[1] = 0x22;
+    mac[2] = 0x33;
+    mac[3] = 0x44;
+    mac[4] = 0x55;
+    mac[5] = 0xAA;
+
+    /*
+       MAC address with hex chars in upper case.
+       If output buffer is too small then return an error, don't truncate.
+    */
+
+    if (snprintf (pValue, len, "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]) >= len)
+    {
+        return RETURN_ERR;
+    }
+
+    return RETURN_OK;
+}
+
+int platform_hal_GetManufacturer (char *pValue)
+{
+    return RETURN_ERR;
+}
+
+int platform_hal_GetDescription (char *pValue)
+{
+    return RETURN_ERR;
+}
+
+int platform_hal_GetManufacturerOUI (char *pValue)
+{
+    return RETURN_ERR;
+}
+
+int platform_hal_SetLedDSErrorTimer(int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_SetLedUSErrorTimer(int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_SetLedRegistrationErrorTimer(int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_SetLedBrightness(int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_SetLedMaxBrightness(int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_SetSpeedUpMTARFLossDetection(BOOLEAN bValue)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_GetLedPONRegistrationErrorTimer (void)
+{
+    return 30;
+}
+
+int platform_hal_SetLedPONRegistrationErrorTimer (int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_GetLedOLTProvisioningErrorTimer (void)
+{
+    return 30;
+}
+
+int platform_hal_SetLedOLTProvisioningErrorTimer (int value)
+{
+    return RETURN_OK;
+}
+
+int platform_hal_GetLedWanDhcpErrorTimer (void)
+{
+    return 30;
+}
+
+int platform_hal_SetLedWanDhcpErrorTimer (int value)
+{
+    return RETURN_OK;
+}
+
+/*
+   If the platform supports a factory provisioned default password for
+   the UI then return it here. If not return an error.
+*/
+int platform_hal_getUIDefaultPassword (char *pValue, unsigned int len)
+{
+    char *passwd;
+    size_t passwd_length;
+
+    passwd = "password";
+    passwd_length = strlen(passwd);
+
+    /*
+       If output buffer is too small then return an error, don't truncate.
+    */
+    if (len <= passwd_length)
+    {
+        return RETURN_ERR;
+    }
+
+    memcpy (pValue, passwd, passwd_length + 1);
+
+    return RETURN_OK;
+}
+#endif

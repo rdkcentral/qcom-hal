@@ -498,6 +498,7 @@ int platform_hal_Get_PM_ponmode(CHAR* pValue)
     }
     return ret;
 }
+
 int platform_hal_Get_PM_nominalbitratedownstream(CHAR* pValue)
 {
     char sv[32] = {'\0'};
@@ -2291,6 +2292,7 @@ char* platform_hal_get_veip_ethernetflow_egresstagged(int index)
 	return svValue;
     }
 }
+
 char* platform_hal_get_veip_ethernetflow_egresscvlan(int index)
 {
     char sv[32] = {'\0'};
@@ -2631,7 +2633,456 @@ char* platform_hal_get_omci_messagecount()
     }
 }
 
+//LGI-ONT
+int platform_hal_get_ont_encryptionstatus(CHAR* pValue)
+{
+   char us_sum_str[32] = {'\0'};
+    char ds_sum_str[32] = {'\0'};
+    int ret = RETURN_ERR;
 
+    if(NULL == pValue)
+    {
+        return RETURN_ERR;
+    }
+
+    // Get count of lines with upstream encryption enabled (UsEnc=1)
+    ret = execute("omci -c 'gpon gem' | grep ether | grep bi | awk '{if ($6 == 1) c++} END {print c+0}'", us_sum_str);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError getting upstream encryption count in %s\n", __func__);
+        return RETURN_ERR;
+    }
+
+    // Get count of lines with downstream encryption enabled (DsEnc=1)
+    ret = execute("omci -c 'gpon gem' | grep ether | grep bi | awk '{if ($9 == 1) c++} END {print c+0}'", ds_sum_str);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError getting downstream encryption count in %s\n", __func__);
+        return RETURN_ERR;
+    }
+
+    int us_sum = atoi(us_sum_str);
+    int ds_sum = atoi(ds_sum_str);
+
+    if(us_sum != 0 && ds_sum != 0)
+    {
+        strlcpy(pValue, "Bidirectional", strlen("Bidirectional")+1);
+    }
+    else if(us_sum != 0 && ds_sum == 0)
+    {
+        strlcpy(pValue, "Upstream", strlen("Upstream")+1);
+    }
+    else if(us_sum == 0 && ds_sum != 0)
+    {
+        strlcpy(pValue, "Downstream", strlen("Downstream")+1);
+    }
+    else // us_sum == 0 && ds_sum == 0
+    {
+        strlcpy(pValue, "Off", strlen("Off")+1);
+    }
+
+    return RETURN_OK;
+}
+
+int platform_hal_get_ont_status(CHAR* pValue)
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    if(NULL == pValue )
+    {
+        return RETURN_ERR;
+    }
+    ret = execute("cat /proc/trex/gpon/onu | grep -w state | cut -c 7-8", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        if(strcmp(sv,"OO") == 0)
+           strlcpy(pValue, "Initial state", strlen("Initial state")+1);
+        else if(strcmp(sv,"O1") == 0)
+           strlcpy(pValue, "Initial state Off-Sync", strlen(" Initial state Off-Sync")+1);
+        else if(strcmp(sv,"O2") == 0)
+           strlcpy(pValue, " Initial state Profile learning", strlen(" Initial state Profile learning")+1);
+        else if(strcmp(sv,"O3") == 0)
+           strlcpy(pValue, "Serial Number state", strlen("Serial Number state")+1);
+        else if(strcmp(sv,"O4") == 0)
+           strlcpy(pValue, "Ranging state", strlen("Ranging state")+1);
+        else if(strcmp(sv,"O5") == 0)
+           strlcpy(pValue, "Operation state", strlen("Operation state")+1);
+	else if(strcmp(sv,"O6") == 0)
+           strlcpy(pValue, "Associated state", strlen("Associated state")+1);
+	else if(strcmp(sv,"O7") == 0)
+           strlcpy(pValue, "Intermittent LODS state", strlen("Intermittent LODS state")+1);
+        else
+           strlcpy(pValue, "Emergency Stop state", strlen("Emergency Stop state")+1);
+
+    }
+    return ret;
+}
+
+int platform_hal_Get_ont_standards(CHAR* pValue)
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR, itemp;
+    if(NULL == pValue )
+    {
+        return RETURN_ERR;
+    }
+    ret = execute("cat /proc/trex/gpon/global | grep -w gpon_mode | awk '{print $2}' | cut -d '(' -f2- | cut -d ')' -f1", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        if(strcmp(sv,"XGPON") == 0)
+           strlcpy(svValue, "ITU-T G.987", strlen("ITU-T G.987")+1);
+        else
+           strlcpy(svValue, "ITU-T G.9807.1", strlen(" ITU-T G.9807.1")+1);
+    }
+    return ret;
+}
+// Device.Optical
+char* platform_hal_get_opt_enable()
+{
+    memset(retValue, 0, 32);
+    // Check if omcimain process is running
+    if (system("pidof omcimain > /dev/null") == 0) {
+        strlcpy(retValue, "TRUE", strlen("TRUE") + 1);
+    } else {
+        strlcpy(retValue, "FALSE", strlen("FALSE") + 1);
+    }
+
+    return retValue;
+
+}
+
+int platform_hal_get_opt_status(CHAR* pValue)
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    if(NULL == pValue )
+    {
+        return RETURN_ERR;
+    }
+    ret = execute("cat /proc/trex/gpon/onu | grep -w state | cut -c 7-8", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        if(strcmp(sv,"O1") == 0)
+           strlcpy(pValue, "Down", strlen("Down")+1);
+	else if(strcmp(sv,"O2") == 0)
+	   strlcpy(pValue, "Unknown", strlen("Unknown")+1);
+	else if(strcmp(sv,"O3") == 0)
+	   strlcpy(pValue, "Dormant", strlen("Dormant")+1);
+	else if(strcmp(sv,"O4") == 0)
+	   strlcpy(pValue, "NotPresent", strlen("NotPresent")+1);
+        else if(strcmp(sv,"O5") == 0)
+           strlcpy(pValue, "Up", strlen("Up")+1);
+	else if(strcmp(sv,"O6") == 0)
+	   strlcpy(pValue, "Error", strlen("Error")+1);
+        else
+           strlcpy(pValue, "LowerLayerDown", strlen("LowerLayerDown")+1);
+
+    }
+    return ret;
+}
+
+char* platform_hal_get_opt_alias()
+{
+    char sv[256] = {'\0'};
+    char *str = NULL;
+
+    int ret = RETURN_ERR, itemp;
+
+    ret = execute("cat /proc/omciibc | head -n 1 | cut -d '-' -f 1", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        memset(retValue, 0, 32);
+        strlcpy(retValue, sv, strlen(sv) + 1);
+        return retValue;
+    }
+    return "-1";
+}
+
+char* platform_hal_get_opt_lastchange()
+{
+    char sv[256] = {'\0'};
+    char *str = NULL;
+
+    int ret = RETURN_ERR, itemp;
+
+    ret = execute("cat /proc/trex/gpon/onu | grep state | awk '{print $2}'", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        memset(retValue, 0, 32);
+        strlcpy(retValue, sv, strlen(sv) + 1);
+        return retValue;
+    }
+    return "-1";
+}
+
+char* platform_hal_get_opt_statsbytes()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_byte_out | awk '{print$3}'", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        strlcpy(svValue, sv, strlen(sv) + 1);
+        return svValue;
+    }
+}
+
+char* platform_hal_get_opt_statsbytesreceived()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_byte_in | awk '{print$8}'", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        strlcpy(svValue, sv, strlen(sv) + 1);
+        return svValue;
+    }
+}
+
+char* platform_hal_get_opt_statspackets()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    char *err;
+    long sumhecerr=0;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_ucast | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_bcast | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_mcast | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_mem_ov | awk '{print$3}'", sv);
+    sumhecerr-=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_lkp_ov | awk '{print$3}'", sv);
+    sumhecerr-=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_treat | awk '{print$3}'", sv);
+    sumhecerr-=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep rx_fcs_err | awk '{print$3}'", sv);
+    sumhecerr-=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep rx_mac_err | awk '{print$3}'", sv);
+    sumhecerr-=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep rx_pause | awk '{print$3}'", sv);
+    sumhecerr-=strtoul(sv,&err,10);
+
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        snprintf(svValue, sizeof(svValue), "%lu", sumhecerr);
+        return svValue;
+    }
+}
+
+char* platform_hal_get_opt_statspacketsreceived()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    char *err;
+    long sumhecerr=0;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_ucast | awk '{print$7}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_bcast | awk '{print$7}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_mcast | awk '{print$7}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        snprintf(svValue, sizeof(svValue), "%lu", sumhecerr);
+        return svValue;
+    }
+}
+
+char* platform_hal_get_opt_discard()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    char *err;
+    long sumhecerr=0;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_mem_ov | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_lkp_ov | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_treat | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        snprintf(svValue, sizeof(svValue), "%lu", sumhecerr);
+        return svValue;
+    }
+}
+
+char* platform_hal_get_opt_discardpackets()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    char *err;
+    long sumhecerr=0;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_drop_mem_ov | awk '{print$7}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_drop_lkp_ov | awk '{print$7}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep ds_drop_treat | awk '{print$7}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        snprintf(svValue, sizeof(svValue), "%lu", sumhecerr);
+        return svValue;
+    }
+}
+
+int platform_hal_get_optical_transmitlevel(CHAR* pValue)
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR, itemp;
+    if(NULL == pValue )
+    {
+        return RETURN_ERR;
+    }
+    ret = execute("omci -c 'mib me 263' | grep -w Transmit_optical_level | cut -d':' -f3- | cut -d '(' -f1 | cut -d 'x' -f2", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        sscanf(sv, "%x", &itemp );
+        snprintf(pValue, 32, "%d", itemp);
+    }
+    return ret;
+}
+
+int platform_hal_get_optical_signallevel(CHAR* pValue)
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR, itemp;
+    if(NULL == pValue )
+    {
+        return RETURN_ERR;
+    }
+    ret = execute("omci -c 'mib me 263' | grep -w Optical_signal_level | cut -d':' -f3- | cut -d '(' -f1 | cut -d 'x' -f2", sv);
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+    }
+    else
+    {
+        sscanf(sv, "%x", &itemp );
+        snprintf(pValue, 32, "%d", itemp);
+    }
+    return ret;
+}
+
+char* platform_hal_get_opt_statserrors()
+{
+    char sv[32] = {'\0'};
+    int ret = RETURN_ERR;
+    char *err;
+    long sumhecerr=0;
+
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_mem_ov | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_lkp_ov | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep us_drop_treat | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep rx_mac_err | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep rx_runt | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+    ret = execute("cat /proc/trex/pmhd/l2dsrv | grep rx_fcs_err | awk '{print$3}'", sv);
+    sumhecerr+=strtoul(sv,&err,10);
+
+    if(RETURN_OK != ret)
+    {
+        printf("\nError %s\n", __func__);
+        return "-1";
+    }
+    else
+    {
+        snprintf(svValue, sizeof(svValue), "%lu", sumhecerr);
+        return svValue;
+    }
+}
+
+// Device.DeviceInfo
+char* platform_hal_get_onu_mac_address()
+{
+	char sv[32] = {'\0'};
+        int ret = RETURN_ERR;
+       
+	// brlan0 or erouter0
+	ret = execute("cat /sys/class/net/brlan0/address | tr -d '\\n'", sv); 
+
+        if(RETURN_OK != ret)
+    	{
+        printf("\nError %s\n", __func__);
+        return "-1";
+   	}
+    	else
+   	{
+        strlcpy(svValue, sv, strlen(sv) + 1);
+        return svValue;
+    	}
+	
+	return "00:00:00:00:00";
+}
 
 bool GponHal_X_RDK_ONT_PhysicalMedia(hal_param_t param_request, json_object *jreply)
 {
@@ -3850,6 +4301,263 @@ bool GponHal_X_RDK_ONT_TR69(hal_param_t param_request, json_object *jreply)
     	return TRUE;
 }
 
+//LGI - ONT
+bool GponHal_X_LGI_COM_ONT(hal_param_t param_request, json_object *jreply)
+{
+        hal_param_t param_response;
+
+        if( strstr(param_request.name, "Device.X_LGI-COM_ONT."))
+        {
+		memset(paradata, 0, 256);
+                platform_hal_get_ont_encryptionstatus(paradata);
+                strlcpy(param_response.name, "Device.X_LGI-COM_ONT.EncryptionStatus", sizeof(param_response.name));
+                param_response.type = PARAM_STRING;
+                strlcpy(param_response.value, paradata, sizeof(param_response.value));
+                if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+                {
+                return RETURN_ERR;
+                }
+		memset(paradata, 0, 256);
+                platform_hal_get_ont_status(paradata);
+                strlcpy(param_response.name, "Device.X_LGI-COM_ONT.Status", sizeof(param_response.name));
+                param_response.type = PARAM_STRING;
+                strlcpy(param_response.value, paradata, sizeof(param_response.value));
+                if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+                {
+                return RETURN_ERR;
+                }		
+		memset(paradata, 0, 256);
+                platform_hal_Get_PM_ponmode(paradata);
+                strlcpy(param_response.name, "Device.X_LGI-COM_ONT.Mode", sizeof(param_response.name));
+                param_response.type = PARAM_STRING;
+                strlcpy(param_response.value, paradata, sizeof(param_response.value));
+                if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+                {
+                        return RETURN_ERR;
+                }
+		memset(paradata, 0, 256);
+                platform_hal_Get_ont_standards(paradata);
+                strlcpy(param_response.name, "Device.X_LGI-COM_ONT.StandardCompliance", sizeof(param_response.name));
+                param_response.type = PARAM_STRING;
+                strlcpy(param_response.value, paradata, sizeof(param_response.value));
+                if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+                {
+                        return RETURN_ERR;
+                }
+        }
+        return TRUE;
+}
+
+bool GponHal_Optical_Interface(hal_param_t param_request, json_object *jreply)
+{
+    hal_param_t param_response;
+
+    if (strstr(param_request.name, "Device.Optical.Interface."))
+    {
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Enable", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_enable(), sizeof(param_response.value));
+        if (json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+            return RETURN_ERR;
+        }
+	memset(paradata, 0, 256);
+        platform_hal_get_opt_status(paradata); 
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Status", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Alias", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, platform_hal_get_opt_alias(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Name", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, platform_hal_get_opt_alias(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }   
+        strlcpy(param_response.name, "Device.Optical.Interface.1.LastChange", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, platform_hal_get_opt_lastchange(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.LowerLayers", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value," ", sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Upstream", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,"TRUE", sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        memset(paradata, 0, 256);
+        platform_hal_Get_PM_rxp_signalevellt(paradata);
+        strlcpy(param_response.name, "Device.Optical.Interface.1.LowerOpticalThreshold", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        memset(paradata, 0, 256);
+        platform_hal_Get_PM_rxp_signalevelut(paradata);
+        strlcpy(param_response.name, "Device.Optical.Interface.1.UpperOpticalThreshold", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        memset(paradata, 0, 256);
+        platform_hal_Get_PM_txp_signalevellt(paradata);
+        strlcpy(param_response.name, "Device.Optical.Interface.1.LowerTransmitPowerThreshold", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        memset(paradata, 0, 256);
+        platform_hal_Get_PM_txp_signalevelut(paradata);
+        strlcpy(param_response.name, "Device.Optical.Interface.1.UpperTransmitPowerThreshold", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.X_LGI-COM_TransceiverTemp", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value, platform_hal_get_pm_temp_currentTemp(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.X_LGI-COM_TransceiverVoltage", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_Get_pm_voltage_currentvolage(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.X_LGI-COM_LaserBiasCurrent", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_pm_bais_currentbais(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        memset(paradata, 0, 256);
+        platform_hal_get_optical_transmitlevel(paradata);
+        strlcpy(param_response.name, "Device.Optical.Interface.1.TransmitOpticalLevel", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {  
+           return RETURN_ERR;
+        }  
+        memset(paradata, 0, 256);
+        platform_hal_get_optical_signallevel(paradata);
+        strlcpy(param_response.name, "Device.Optical.Interface.1.OpticalSignalLevel", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,paradata, sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.BytesSent", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_statsbytes() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.BytesReceived", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_statsbytesreceived() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.PacketsSent", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_statspackets() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.PacketsReceived", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_statspacketsreceived() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.ErrorsSent", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_statserrors() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.ErrorsReceived", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_discardpackets(), sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+           return RETURN_ERR;
+        }
+        strlcpy(param_response.name, "Device.Optical.Interface.1.Stats.DiscardPacketsSent", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_discard() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+        strlcpy(param_response.name, " Device.Optical.Interface.1.Stats.DiscardPacketsReceived", sizeof(param_response.name));
+        param_response.type = PARAM_STRING;
+        strlcpy(param_response.value,platform_hal_get_opt_discardpackets() , sizeof(param_response.value));
+        if( json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+        {
+          return RETURN_ERR;
+        }
+}
+    return TRUE;
+}
+
+bool GponHal_DeviceInfo_OnuMac(hal_param_t param_request, json_object *jreply)
+{
+
+    hal_param_t param_response;
+
+    if (strcmp(param_request.name, "Device.DeviceInfo.X_LGI-COM_ONU_MAC") == 0) {
+    strlcpy(param_response.name, "Device.DeviceInfo.X_LGI-COM_ONU_MAC", sizeof(param_response.name));
+    param_response.type = PARAM_STRING;
+    strlcpy(param_response.value, platform_hal_get_onu_mac_address(), sizeof(param_response.value));
+    if (json_hal_add_param(jreply, GET_RESPONSE_MESSAGE, &param_response) != RETURN_OK)
+    {
+        return RETURN_ERR;
+    }
+    }
+
+    return TRUE;
+}
+
 int GponHal_getparam_lowerlayer( hal_param_t paramdata, json_object *jreply)
 {
 	if(strstr(paramdata.name, "Device.X_RDK_ONT.PhysicalMedia")!= NULL)
@@ -3880,6 +4588,18 @@ int GponHal_getparam_lowerlayer( hal_param_t paramdata, json_object *jreply)
 	{
 		GponHal_X_RDK_ONT_TR69(paramdata, jreply);	
 	}
+	else if(strstr(paramdata.name, "Device.X_LGI-COM_ONT")!= NULL)
+        {
+                GponHal_X_LGI_COM_ONT(paramdata, jreply);
+        }
+	else if(strstr(paramdata.name, "Device.Optical")!= NULL)
+        {
+                GponHal_Optical_Interface(paramdata, jreply);
+        }
+	else if(strstr(paramdata.name, "Device.DeviceInfo.X_LGI-COM_ONU_MAC")!= NULL)
+        {
+                GponHal_DeviceInfo_OnuMac(paramdata, jreply);
+        }
 	else 
 	{
 		printf("\nElse: Displaying information\n");

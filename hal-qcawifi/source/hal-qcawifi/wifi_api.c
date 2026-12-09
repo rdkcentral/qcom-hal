@@ -61,6 +61,10 @@ typedef enum {
      t_interface_name_t,
      t_wifi_getApAssociatedDevice_t,
      t_getuniquemac,
+     t_getAssociatedSta_t,
+#ifdef OFW_RDKB
+     t_radius_acct_server,
+#endif
 } output_type_t;
 
 typedef enum
@@ -125,10 +129,14 @@ api_table_t g_table [] = {
     {"wifi_setRadioBeaconPeriod", wifi_setRadioBeaconPeriod, "<rindex> <outbuffer>", 1, t_UINT, "set"},
     {"wifi_getRadioCountryCode", wifi_getRadioCountryCode, "<rIndex> <outbuffer>", 1, t_CHAR_PTR, "get"},
     {"wifi_setRadioCountryCode", wifi_setRadioCountryCode, "<rindex> <outbuffer>", 1, t_CHAR_PTR, "set"},
+#ifdef OFW_RDKB
+    {"wifi_getRadioRegionCode", wifi_getRadioRegionCode, "<rIndex> <outbuffer>", 1, t_CHAR_PTR, "get"},
+#endif
     {"wifi_getRadioDfsEnable", wifi_getRadioDfsEnable, "<rindex> <outbuffer>", 1, t_BOOL_PTR, "get"},
     {"wifi_setRadioDfsEnable", wifi_setRadioDfsEnable, "<rindex> <outbuffer>", 1, t_BOOL, "set"},
     {"wifi_getRadioDfsSupport", wifi_getRadioDfsSupport, "<rindex> <outbuffer>", 1, t_BOOL_PTR, "get"},
     {"wifi_getRadioExtChannel", wifi_getRadioExtChannel, "<rindex> <outbuffer>", 1, t_CHAR_PTR, "get"},
+    {"wifi_getRadioChannel", wifi_getRadioChannel, "<rindex> <outbuffer>", 1, t_U_LONG_PTR, "get"},
     {"wifi_getRadioGuardInterval", wifi_getRadioGuardInterval, "<rindex> <outbuffer>", 1, t_CHAR_PTR, "get"},
     {"wifi_setRadioGuardInterval", wifi_setRadioGuardInterval, "<rindex> <outbuffer>", 1, t_CHAR_PTR, "set"},
     {"wifi_getRadioIEEE80211hEnabled", wifi_getRadioIEEE80211hEnabled, "<rindex> <outbuffer>", 1, t_BOOL_PTR, "get"},
@@ -148,6 +156,7 @@ api_table_t g_table [] = {
     {"wifi_setRadioTrafficStatsMeasure", wifi_setRadioTrafficStatsMeasure, "<rindex> <outbuffer>", 1, t_wifi_radioTrafficStatsMeasure, "set"},
     {"wifi_getRadioTransmitPower", wifi_getRadioTransmitPower, "<rindex> <outbuffer>", 1, t_U_LONG_PTR, "get"},
     {"wifi_setRadioTransmitPower", wifi_setRadioTransmitPower, "<rindex> <outbuffer>", 1, t_U_LONG, "set"},
+    {"wifi_setRadioEnable", wifi_setRadioEnable, "<rindex> <outbuffer>", 1, t_BOOL, "set"},
 
     // AP-related APIs (get followed by set)
     {"wifi_getApBeaconRate", wifi_getApBeaconRate, "<apindex> <outbuffer>", 1, t_CHAR_PTR, "get"},
@@ -159,13 +168,17 @@ api_table_t g_table [] = {
     {"wifi_setApRtsThreshold", wifi_setApRtsThreshold, "<apindex> <outbuffer>", 1, t_UINT, "set"},
     {"wifi_getApWpsEnable", wifi_getApWpsEnable, "<apindex> <outbuffer>", 1, t_BOOL_PTR, "get"},
     {"wifi_setApWpsEnable", wifi_setApWpsEnable, "<apindex> <outbuffer>", 1, t_BOOL, "set"},
+#ifdef OFW_RDKB
+    {"wifi_getWpsStatus", wifi_getWpsStatus, "<apindex> <outbuffer>", 1, t_CHAR_PTR, "get"},
+    {"wifi_kickAllAssociatedDevice", wifi_kickAllAssociatedDevice, "<apindex>", 0, t_CHAR_PTR, "set"},
+    {"wifi_getApSecurityAcctInterimInterval", wifi_getApSecurityAcctInterimInterval, "<apindex>", 1, t_UINT_PTR, "get"},
+    {"wifi_setApSecurityAcctInterimInterval", wifi_setApSecurityAcctInterimInterval, "<apindex>", 1, t_UINT, "set"},
+    {"wifi_getRADIUSAcctEnable", wifi_getRADIUSAcctEnable, "<apindex>", 1, t_BOOL_PTR, "get"},
+    {"wifi_setRADIUSAcctEnable", wifi_setRADIUSAcctEnable, "<apindex>", 1, t_BOOL, "set"},
+    {"wifi_getApSecurityAcctServer", wifi_getApSecurityAcctServer, "<apindex>", 1, t_radius_acct_server, "get"},
+    {"wifi_setApSecurityAcctServer", wifi_setApSecurityAcctServer, "<apindex> <IP> <Port> <Secret>", 3, t_radius_acct_server, "set"},
+#endif
 
-    // ACL-related APIs
-    {"wifi_addApAclDevice", wifi_addApAclDevice, "<apindex> <macaddr>", 1, t_CHAR_PTR, "set"},
-    {"wifi_getApAclDeviceNum", wifi_getApAclDeviceNum, "<apindex> <outbuffer>", 1, t_UINT_PTR, "get"},
-    {"wifi_getApAclDevices", wifi_getApAclDevices, "<apindex> <outbuffer>", 1, t_CHAR_PTR, "get"},
-    {"wifi_delApAclDevice", wifi_delApAclDevice, "<apindex> <MacAddr>", 1, t_CHAR_PTR, "set"},
-    {"wifi_delApAclDevices", wifi_delApAclDevices, "<apindex>", 0, t_CHAR_PTR, "set"},
     {"wifi_kickApAclAssociatedDevices", wifi_kickApAclAssociatedDevices, "<apindex> <outbuffer>", 1, t_BOOL, "set"},
     {"wifi_kickApAssociatedDevice", wifi_kickApAssociatedDevice, "<apindex> <MacAddr>", 1, t_CHAR_PTR, "set"},
 
@@ -185,6 +198,10 @@ api_table_t g_table [] = {
     {"wifi_getRadioAutoChannelRefreshPeriod", wifi_getRadioAutoChannelRefreshPeriod, "<rindex> <outbuffer>", 1, t_U_LONG_PTR, "get"},
     {"wifi_getRadioAutoChannelRefreshPeriodSupported", wifi_getRadioAutoChannelRefreshPeriodSupported, "<rindex> <outbuffer>", 1, t_BOOL_PTR, "get"},
     {"wifi_setRadioChannel", wifi_setRadioChannel, "<rindex> <outbuffer>", 1, t_UINT, "set"},
+#ifdef OFW_RDKB
+    {"wifi_getRadioConfiguredChannel", wifi_getRadioConfiguredChannel, "<rIndex> <outbuffer>", 1, t_U_LONG_PTR, "get"},
+    {"wifi_api_is_device_associated", wifi_api_is_device_associated, "<apIndex> <mac>", 1, t_getAssociatedSta_t, "get"},
+#endif
     {"wifi_setRadioFragmentationThreshold",wifi_setRadioFragmentationThreshold, "<apindex> <outbuffer>", 1, t_UINT,"set"},
     {"wifi_setClientDetailedStatisticsEnable",wifi_setClientDetailedStatisticsEnable, "<rindex> <outbuffer>", 1, t_BOOL, "set" },
     {"wifi_setApBeaconInterval", wifi_setApBeaconInterval, "<apindex> <outbuffer>", 1, t_INT, "set"},
@@ -202,7 +219,6 @@ api_table_t g_table [] = {
     {"wifi_getApWpsConfigurationState", wifi_getApWpsConfigurationState, "<apIndex> <output_string>", 1, t_CHAR_PTR, "get"},
     {"wifi_setApWpsConfigMethodsEnabled", wifi_setApWpsConfigMethodsEnabled, "<apIndex> <methodString>", 1, t_CHAR_PTR, "set"},
     {"wifi_getApMacAddressControlMode", wifi_getApMacAddressControlMode, "<apIndex> <output_filterMode>", 1, t_INT_PTR, "get"},
-    {"wifi_setApMacAddressControlMode", wifi_setApMacAddressControlMode, "<apIndex> <filterMode>", 1, t_INT, "set"},
     {"wifi_getApMaxAssociatedDevices", wifi_getApMaxAssociatedDevices, "<apIndex> <output>", 1, t_UINT_PTR, "get"},
     {"wifi_setApMaxAssociatedDevices", wifi_setApMaxAssociatedDevices, "<apIndex> <number>", 1, t_UINT, "set"},
     {"wifi_getApSecurityMFPConfig", wifi_getApSecurityMFPConfig, "<apIndex> <output_string>", 1, t_CHAR_PTR, "get"},
@@ -241,6 +257,10 @@ api_table_t g_table [] = {
     {"wifi_getNeighboringWiFiDiagnosticResult2", wifi_getNeighboringWiFiDiagnosticResult2, "<rindex> <outbuffer>", 1, t_wifi_neighbor_ap2_t, "get"},
     {"wifi_getRadioMaxBitRate", wifi_getRadioMaxBitRate, "<rindex> <outbuffer>", 1, t_CHAR_PTR, "get"},
     {"wifi_getApIndexFromName", wifi_getApIndexFromName, "<ssid_string> <outbuffer>", 1, t_interface_name_t, "get"},
+#ifdef OFW_RDKB
+    {"wifi_getApWmmOgAckPolicy", wifi_getApWmmOgAckPolicy, "<apindex> <outbuffer>", 1, t_BOOL_PTR, "get"},
+    {"wifi_getRadioRunningChannel", wifi_getRadioRunningChannel, "<rindex> <outbuffer>", 1, t_U_LONG_PTR, "get"},
+#endif
 };
 
 void usage()
@@ -269,6 +289,7 @@ int main(int argc, char *argv[])
 		if (strcmp(argv[1], g_table[i].name) == 0)
 		{
 			char char_buff[128] = {0};
+			char char_buff2[128] = {0};
 			unsigned char uchar_buff[128] = {0};
 			unsigned int uint_buff = -1;
 			unsigned long ulong_buff = -1;
@@ -382,6 +403,18 @@ int main(int argc, char *argv[])
                                 ptr->func(argv[2], char_buff);
                                 printf("output : %s \n", char_buff);
                                 break;
+                            case t_getAssociatedSta_t:
+                                rindex = atoi(argv[2]);
+                                ret = ptr->func(rindex, argv[3]);
+                                printf("output : %s \n", (ret == TRUE? "Client Associated": "Client not associated"));
+                                break;
+#ifdef OFW_RDKB
+                            case t_radius_acct_server:
+                                rindex = atoi(argv[2]);
+                                ret = ptr->func(rindex, char_buff, &uint_buff, char_buff2);
+                                printf("address:%s\nport:%d\nsecret:%s\n", char_buff, uint_buff, char_buff2);
+                                break;
+#endif
 							default :
 								break;
 						}
@@ -640,6 +673,13 @@ int main(int argc, char *argv[])
 								rindex = atoi(argv[2]);
 								ptr->func(rindex, argv[3]);
 								break;
+#ifdef OFW_RDKB
+                            case t_radius_acct_server:
+                                rindex = atoi(argv[2]);
+                                uint_buff = (unsigned int)(atoi(argv[4]));
+                                ptr->func(rindex, argv[3], uint_buff, argv[5]);
+                                break;
+#endif
 						}
 						break;
 					case 4:
